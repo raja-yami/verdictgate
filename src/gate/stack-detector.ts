@@ -21,18 +21,26 @@ export function detect(custom?: string) {
   const py = has("pyproject.toml")
     ? readFileSync("pyproject.toml", "utf8")
     : "";
-  if (
-    has("pyproject.toml") ||
+  const testFile = (name: string) =>
+    /^(?:conftest|test_.*|.*_test)\.py$/.test(name);
+  const pytest =
     has("pytest.ini") ||
-    readdirSync(".").some((f) => /^test_.*\.py$|_test\.py$/.test(f)) ||
-    (has("tests") && readdirSync("tests").some((f) => f.endsWith(".py")))
-  ) {
-    if (/\bmypy\b/.test(py) || has("mypy.ini"))
-      steps.push({ name: "mypy", cmd: "mypy ." });
-    if (/\bruff\b/.test(py) || has("ruff.toml"))
-      steps.push({ name: "ruff", cmd: "ruff check ." });
-    if (!custom) steps.push({ name: "pytest", cmd: "pytest -q" });
-  }
+    has("conftest.py") ||
+    /^\s*\[tool\.pytest[.\]]|["']pytest(?:["'\s<>=!~\[])|^\s*pytest\s*=/im.test(
+      py,
+    ) ||
+    (has("requirements.txt") &&
+      /^\s*pytest\b/m.test(readFileSync("requirements.txt", "utf8"))) ||
+    readdirSync(".").some(testFile) ||
+    (has("tests") &&
+      readdirSync("tests", { recursive: true }).some((f) =>
+        testFile(String(f).split(/[\\/]/).pop()!),
+      ));
+  if (/\bmypy\b/.test(py) || has("mypy.ini"))
+    steps.push({ name: "mypy", cmd: "mypy ." });
+  if (/\bruff\b/.test(py) || has("ruff.toml"))
+    steps.push({ name: "ruff", cmd: "ruff check ." });
+  if (!custom && pytest) steps.push({ name: "pytest", cmd: "pytest -q" });
   if (custom) steps.push({ name: "test", cmd: custom });
   return steps;
 }

@@ -1,0 +1,19 @@
+[
+ ["Vitest","Test Files  0 passed\nTests  0 passed",true],
+ ["Vitest","Test Files  1 passed (1)\nTests  12 passed (12)",false],
+ ["Jest","No tests found, exiting with code 0",true],
+ ["Jest","Tests: 0 failures, 12 passed",false],
+ ["Jest","Tests: 0 failed, 12 passed",false],
+ ["Node","# tests 0\n# pass 0\n# fail 0",true],
+ ["Node","# tests 12\n# pass 12\n# fail 0\n# skipped 0",false],
+ ["Mocha","0 passing (1ms)",true],
+ ["Mocha","12 passing (2ms)\n0 failing",false],
+ ["Pytest","collected 0 items\nno tests ran in 0.01s",true],
+ ["Pytest","12 passed, 0 errors in 0.13s",false],
+ ["Other","0 tests skipped, 12 passed",false],
+ ["Other","Tests: 0 errors",false],
+ ["Other","0 tests executed",true],
+ ["Other","0 passed",true],
+ ["Other","0 passed, 12 executed",false],
+ ["Other","0 skipped, 4 ok",false]
+]

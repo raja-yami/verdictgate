@@ -1,19 +1,19 @@
 import { git } from "../git/diff-reader";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname } from "node:path";
-export function hook(script: string) {
-  script = script.replaceAll("\r\n", "\n");
-  const path = git("rev-parse", "--git-path", "hooks/pre-commit").trim();
-  mkdirSync(dirname(path), { recursive: true });
-  if (existsSync(path)) {
-    if (readFileSync(path, "utf8") !== script)
-      throw Error("Existing pre-commit hook preserved");
-  } else writeFileSync(path, script, { flag: "wx" });
-  chmodSync(path, 0o755);
+import { existsSync, readFileSync, statSync } from "node:fs";
+export function hookPaths() {
+  return {
+    hook: git("rev-parse", "--git-path", "hooks/pre-commit").trimEnd(),
+    record: git("rev-parse", "--git-path", "verdictgate-hook").trimEnd(),
+  };
+}
+export function hookChanged(expected: string) {
+  const { hook, record } = hookPaths();
+  if (!existsSync(hook)) return existsSync(record);
+  if (statSync(hook).size > 1048576) return true;
+  const data = readFileSync(hook, "utf8");
+  return (
+    (existsSync(record) || data.includes("# verdictgate pre-commit")) &&
+    (data !== expected ||
+      (process.platform !== "win32" && !(statSync(hook).mode & 0o111)))
+  );
 }

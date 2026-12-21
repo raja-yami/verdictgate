@@ -23,7 +23,12 @@ const cases: [string, string, string?, boolean?][] = [
   ['"strict":false', "CONFIG_WEAKENED", "tsconfig.json"],
   ['"a":"off"', "CONFIG_WEAKENED", ".eslintrc.json"],
   ["{}", "VERDICTGATE_TAMPERED", ".verdictgate.json"],
-  ["verdictgate", "VERDICTGATE_TAMPERED", "AGENTS.md", false],
+  [
+    "<!-- verdictgate:start -->\nverdictgate",
+    "VERDICTGATE_TAMPERED",
+    "AGENTS.md",
+    false,
+  ],
   ['// it.skip("x")', ""],
   ['const s="catch {}"', ""],
   ['"// @ts-ignore"', ""],
@@ -43,4 +48,21 @@ test.each(cases)("%s -> %s", (input, rule, file = "a.ts", added = true) => {
     ["tests/fixtures/**"],
   );
   expect(hits.map((h) => h.rule)).toEqual(rule ? [rule] : []);
+});
+test.each([
+  ["a.ts", '/*\ntest.only("demo")\ntry {} catch {}\nconsole.log(1)\n*/', true],
+  ["a.py", '"""\ntest.only()\nconsole.log(1)\n"""', true],
+  ["a.py", "'''\ntry {} catch {}\n'''", true],
+  ["a.ts", "const mockup = render()", true],
+  ["a.ts", "const mockUsers = users", true],
+  ["a.ts", "const assertionCount = 1", false],
+  ["eslint-guide.md", "count: 0", true],
+  ["AGENTS.md", "We use VerdictGate", false],
+  ["AGENTS.md", "verdictgate", false],
+] as const)("clean %s %s", (file, input, added) => {
+  expect(
+    scan(
+      input.split("\n").map((text, i) => ({ file, line: i + 1, text, added })),
+    ),
+  ).toEqual([]);
 });

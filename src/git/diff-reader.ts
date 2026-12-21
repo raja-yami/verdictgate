@@ -1,42 +1,193 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { parse } from "./hunk-parser";
+import { markers } from "../adapters/marker-injector";
+import { lexer } from "../scanner/prefilter";
+import { source, protectedPath, configuration } from "../scanner/registry";
+import { noopChanges } from "../scanner/rules/anti-tamper";
+import type { Line } from "../types";
 export function git(...args: string[]) {
   return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
     encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
+    maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
 }
-export function changes() {
-  const args = [
-    "-U0",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-renames",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-  ];
-  const sets = [
-    parse(git("diff", "--cached", ...args)),
-    parse(git("diff", ...args)),
-  ];
+const max = 1024 * 1024;
+function read(path: string, rev: "HEAD" | "" | null) {
+  if (rev === null) {
+    const stat = lstatSync(path);
+    if (!stat.isFile()) return undefined;
+    if (stat.size > max) return undefined;
+    return readFileSync(path, "utf8");
+  }
+  const spec = rev + ":" + path;
+  return Number(git("cat-file", "-s", spec)) > max
+    ? undefined
+    : git("cat-file", "blob", spec);
+}
+function managedBlock(s: string) {
+  try {
+    return { valid: true, block: markers(s).block.replaceAll("\r\n", "\n") };
+  } catch (error) {
+    return { valid: false, block: String(error) };
+  }
+}
+function annotate(rows: Line[], body: string, file: string, added: boolean) {
+  const unchanged: Line[] = [];
+  if (!source.test(file)) return unchanged;
+  const filter = lexer(/\.pyi?$/.test(file));
+  const targets = new Map(
+    rows.filter((r) => r.added === added).map((r) => [r.line, r]),
+  );
+  let i = 0;
+  for (const text of body.split(/\r?\n/)) {
+    const filtered = filter(text);
+    const row = targets.get(++i);
+    if (row) Object.assign(row, filtered);
+    else unchanged.push({ file, line: i, text, added, ...filtered });
+  }
+  return unchanged;
+}
+export function changes(snippet: string) {
+  const sets: Line[][] = [],
+    skipped: string[] = [];
+  let changed = false,
+    total = 0;
+  function inspect(
+    old: string,
+    file: string,
+    kind: string,
+    stage: boolean,
+    untracked = false,
+  ) {
+    const docs = /^(AGENTS|CLAUDE)\.md$/;
+    if (
+      ![old, file].some(
+        (p) =>
+          source.test(p) ||
+          configuration.test(p) ||
+          protectedPath.test(p) ||
+          docs.test(p),
+      )
+    )
+      return;
+    changed ||= source.test(old) || source.test(file);
+    const before = kind === "A" ? "" : read(old, stage ? "HEAD" : "");
+    const after = kind === "D" ? "" : read(file, stage ? "" : null);
+    const synthetic = (path: string, added: boolean): Line => ({
+      file: path,
+      added,
+      text: "",
+      line: 1,
+    });
+    if (old !== file && protectedPath.test(old))
+      sets.push([synthetic(old, false)]);
+    if (
+      before === undefined ||
+      after === undefined ||
+      before.includes("\0") ||
+      after.includes("\0") ||
+      (total += before.length + after.length) > 16 * max ||
+      before.split("\n", 100001).length > 100000 ||
+      after.split("\n", 100001).length > 100000
+    ) {
+      skipped.push(file);
+      if (protectedPath.test(file)) sets.push([synthetic(file, true)]);
+      return;
+    }
+    if (docs.test(old) || docs.test(file)) {
+      const prior = managedBlock(docs.test(old) ? before : ""),
+        next = managedBlock(docs.test(file) ? after : "");
+      const a = prior.block,
+        b = next.block;
+      if (
+        !next.valid ||
+        !prior.valid ||
+        ((a !== b || (old !== file && a)) &&
+          !(a === "" && b === snippet.trim()))
+      ) {
+        const line = synthetic(docs.test(file) ? file : old, !!b);
+        line.managed = true;
+        line.line = (b ? after : before)
+          .split("<!-- verdictgate:start -->")[0]
+          .split("\n").length;
+        sets.push([line]);
+      }
+      if (docs.test(file) && !source.test(old)) return;
+    }
+    if (before === after && old !== file) {
+      if (protectedPath.test(file)) sets.push([synthetic(file, true)]);
+      return;
+    }
+    const rows: Line[] = untracked
+      ? after
+          .split(/\r?\n/)
+          .map((text, i) => ({ file, text, line: i + 1, added: true }))
+      : parse(
+          git(
+            "--literal-pathspecs",
+            "diff",
+            ...(stage ? ["--cached"] : []),
+            "-M",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--",
+            ...new Set([old, file]),
+          ),
+        );
+    if (!rows.length && protectedPath.test(file))
+      rows.push(synthetic(file, true));
+    // Align the unchanged lines left after removing both sides of the diff.
+    // Editing a delimiter can turn an unchanged example into executable code.
+    const previous = annotate(rows, before, old, false);
+    const current = annotate(rows, after, file, true);
+    for (let i = 0; i < Math.min(previous.length, current.length); i++) {
+      const a = previous[i],
+        b = current[i];
+      if (a.text === b.text && a.code !== b.code) {
+        if (a.code?.trim()) rows.push(a);
+        if (b.code?.trim()) rows.push(b);
+      }
+    }
+    if (file.endsWith("package.json")) {
+      const keys = noopChanges(before, after);
+      for (const row of rows) row.weakened = false;
+      for (const key of keys) {
+        const row =
+          rows.find((r) => r.added && r.text.includes('"' + key + '"')) ??
+          rows.find((r) => r.added);
+        if (row) row.weakened = true;
+      }
+    }
+    sets.push(rows);
+  }
+  for (const stage of [true, false]) {
+    const paths = git(
+      "diff",
+      ...(stage ? ["--cached"] : []),
+      "-M",
+      "--name-status",
+      "-z",
+    ).split("\0");
+    for (let i = 0; paths[i];) {
+      const kind = paths[i++][0],
+        old = paths[i++],
+        file = kind === "R" ? paths[i++] : old;
+      if (kind === "U") throw Error("Unresolved merge: " + file);
+      inspect(old, file, kind, stage);
+    }
+  }
   for (const file of git(
     "ls-files",
     "--others",
     "--exclude-standard",
     "-z",
-  ).split("\0")) {
-    if (!file || !lstatSync(file).isFile()) continue;
-    const data = readFileSync(file);
-    if (data.includes(0)) continue;
-    sets.push(
-      data
-        .toString()
-        .split(/\r?\n/)
-        .map((text, i) => ({ text, file, line: i + 1, added: true })),
-    );
-  }
-  return sets;
+  ).split("\0"))
+    if (file) inspect(file, file, "A", false, true);
+  return { sets, skipped, changed };
 }

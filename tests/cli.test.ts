@@ -139,3 +139,158 @@ test("portable release scripts", () => {
     expect(data).not.toContain("\r\n");
   }
 });
+import { existsSync, unlinkSync } from "node:fs";
+function baseline() {
+  git("add", ".");
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.org",
+    "commit",
+    "-qm",
+    "baseline",
+  );
+}
+function check() {
+  return JSON.parse(cli("check", "--fast", "--json").stdout);
+}
+test("rename and net removal", () => {
+  save(
+    "old.test.ts",
+    "// setup for the test case\nexpect(a).toBe(2)\nexpect(b).toBe(3)\n// trailing lines\n",
+  );
+  baseline();
+  git("mv", "old.test.ts", "new.test.ts");
+  expect(check().findings).toEqual([]);
+  save(
+    "new.test.ts",
+    "// setup for the test case\nexpect(a).toBe(2)\n// trailing lines\n",
+  );
+  git("add", ".");
+  expect(check().findings[0].rule).toBe("ASSERTION_REMOVED");
+});
+test("context outside hunks, prose and indentation", () => {
+  save("tsconfig.json", '{\n  "strict": true\n}');
+  save("a.ts", "/**\n * example\n */");
+  save("a.py", '"""\nexample\n"""');
+  save("AGENTS.md", "VerdictGate is useful.\n");
+  baseline();
+  save("tsconfig.json", '{\n    "strict": true\n}');
+  save("a.ts", '/**\n * test.only("x"); try {} catch {} console.log(1)\n */');
+  save("a.py", '"""\nconsole.log(1)\n"""');
+  save("AGENTS.md", "");
+  expect(check().findings).toEqual([]);
+  save("tsconfig.json", '{\n   "strict": false\n}');
+  expect(check().findings[0].rule).toBe("CONFIG_WEAKENED");
+});
+test("managed content and config", () => {
+  save(
+    "AGENTS.md",
+    "<!-- verdictgate:start -->\nrequired\n<!-- verdictgate:end -->",
+  );
+  save(".verdictgate.json", "{}");
+  baseline();
+  save(
+    "AGENTS.md",
+    "<!-- verdictgate:start -->\noptional\n<!-- verdictgate:end -->",
+  );
+  save(".verdictgate.json", '{"rules":{"TEST_SKIPPED":false}}');
+  expect(
+    check()
+      .findings.map((f: { file: string }) => f.file)
+      .sort(),
+  ).toEqual([".verdictgate.json", "AGENTS.md"]);
+});
+test.each([
+  ["test", "echo ok"],
+  ["lint", "true"],
+  ["typecheck", "exit 0"],
+])("no-op %s", (name, cmd) => {
+  save("package.json", JSON.stringify({ scripts: { [name]: "real" } }));
+  baseline();
+  save("package.json", JSON.stringify({ scripts: { [name]: cmd } }));
+  expect(check().findings[0].rule).toBe("CONFIG_WEAKENED");
+});
+test("partial gate results on missing command", () => {
+  save(
+    "package.json",
+    JSON.stringify({
+      scripts: { typecheck: "node -v", test: "missing_vg_command_6725" },
+    }),
+  );
+  const r = cli("check", "--json");
+  expect(r.status).toBe(2);
+  const data = JSON.parse(r.stdout);
+  expect(data.status).toBe("ERROR");
+  expect(data.gates).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: "typecheck", exit: 0 }),
+      expect.objectContaining({
+        name: "test",
+        error: expect.stringContaining("INFRA:"),
+      }),
+    ]),
+  );
+}, 20000);
+test("preflight before writes and up to date messages", () => {
+  save("CLAUDE.md", "<!-- verdictgate:start -->");
+  expect(cli("init", "--all", "--hook").status).toBe(2);
+  for (const file of [
+    "AGENTS.md",
+    ".agents",
+    ".cursor",
+    ".git/hooks/pre-commit",
+  ])
+    expect(existsSync(join(cwd, file))).toBe(false);
+  save("CLAUDE.md", "notes");
+  const first = cli("init", "--all", "--hook");
+  expect(first.stdout).toContain("Created AGENTS.md");
+  expect(first.stdout).toContain("Updated CLAUDE.md");
+  expect(cli("init", "--all", "--hook").stdout).toContain(
+    "Up to date AGENTS.md",
+  );
+  unlinkSync(join(cwd, ".git/hooks/pre-commit"));
+  expect(check().findings[0].rule).toBe("VERDICTGATE_TAMPERED");
+});
+test("oversized tracked and untracked file", () => {
+  save("huge.ts", "x".repeat(1048577));
+  expect(check().note).toContain("huge.ts");
+  git("add", "huge.ts");
+  expect(check().note).toContain("huge.ts");
+});
+test("fenced examples still allow installation outside code", () => {
+  const original =
+    "\x60\x60\x60md\n<!-- verdictgate:start -->\nexample\n<!-- verdictgate:end -->\n\x60\x60\x60\n";
+  save("AGENTS.md", original);
+  expect(cli("init", "--all").status).toBe(0);
+  const contents = readFileSync(join(cwd, "AGENTS.md"), "utf8");
+  expect(contents.startsWith(original + "<!-- verdictgate:start -->")).toBe(
+    true,
+  );
+  expect(check().findings).toEqual([]);
+});
+test("no-exec mode and strict evidence on warning only", () => {
+  save("a.ts", "// TODO fix");
+  const r = cli("check", "--no-exec", "--strict", "--json");
+  expect(r.status).toBe(1);
+  expect(JSON.parse(r.stdout)).toMatchObject({
+    mode: "no-exec",
+    status: "BLOCKED",
+    findings: [{ rule: "TODO_ADDED", severity: "warn" }],
+  });
+});
+test("root formatter config does not launch pytest", () => {
+  save("pyproject.toml", "[tool.black]\nline-length=88");
+  const r = JSON.parse(cli("check", "--json").stdout);
+  expect(r.gates).toEqual([]);
+  expect(r.status).toBe("PASS");
+});
+test("staged file retains independent multiline context", () => {
+  save("a.js", "/*\nexample\n*/");
+  baseline();
+  save("a.js", "/*\nconsole.log(1)\n*/");
+  git("add", "a.js");
+  save("a.js", "console.log(1)\n");
+  expect(check().findings.map((f: { line: number }) => f.line)).toEqual([1]);
+});

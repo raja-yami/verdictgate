@@ -43,8 +43,24 @@ test.each(["npm", "pnpm", "bun", "yarn"])("%s scripts", (pm) => {
 });
 test("python tools", () => {
   vi.mocked(fs.existsSync).mockImplementation((p) => p === "pyproject.toml");
-  vi.mocked(fs.readFileSync).mockReturnValue("[tool.mypy]\n[tool.ruff]");
+  vi.mocked(fs.readFileSync).mockReturnValue(
+    "[tool.mypy]\n[tool.ruff]\n[tool.pytest.ini_options]",
+  );
   expect(detect().map((s) => s.name)).toEqual(["mypy", "ruff", "pytest"]);
 });
 test("zero failures is not zero tests", () =>
   expect(zero("Tests: 0 failed, 12 passed")).toBe(false));
+import fixtures from "./fixtures/runners.json";
+test.each(fixtures)("%s %s", (runner, input, expected) =>
+  expect(zero(String(input))).toBe(expected),
+);
+test.each(["[tool.black]", "[tool.ruff]\n[tool.mypy]"])(
+  "no pytest for tooling %s",
+  (body) => {
+    vi.mocked(fs.existsSync).mockImplementation((p) => p === "pyproject.toml");
+    vi.mocked(fs.readFileSync).mockReturnValue(body);
+    expect(detect().map((s) => s.name)).toEqual(
+      body.includes("ruff") ? ["mypy", "ruff"] : [],
+    );
+  },
+);

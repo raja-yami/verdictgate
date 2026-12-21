@@ -1,6 +1,8 @@
 import { readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { version } from "./package.json";
 import { defineConfig } from "tsup";
 export default defineConfig({
+  define: { __VERSION__: JSON.stringify(version) },
   entry: ["src/cli.ts"],
   clean: true,
   format: ["esm"],

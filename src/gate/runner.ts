@@ -9,6 +9,7 @@ export function run(
   timeout: number,
   changed: boolean,
 ): Promise<GateResult> {
+  const start = Date.now();
   return new Promise((resolve, reject) => {
     const win = process.platform === "win32";
     const child = spawn(cmd, {
@@ -41,7 +42,12 @@ export function run(
       }
       child.stdout.destroy();
       child.stderr.destroy();
-      resolve({ name, exit: null, error: "TIMEOUT" });
+      resolve({
+        name,
+        durationMs: Date.now() - start,
+        exit: null,
+        error: "TIMEOUT",
+      });
     }, timeout);
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -55,7 +61,12 @@ export function run(
         exit === 9009 ||
         /is not recognized as an internal or external command/i.test(log)
       ) {
-        reject(Error(name + " unavailable: " + distill(log)));
+        resolve({
+          name,
+          exit,
+          durationMs: Date.now() - start,
+          error: "INFRA: " + cmd + " unavailable " + distill(log),
+        });
         return;
       }
       const empty =
@@ -65,7 +76,7 @@ export function run(
         : exit !== 0
           ? distill(log) || "FAILED"
           : undefined;
-      resolve({ name, exit, error });
+      resolve({ name, durationMs: Date.now() - start, exit, error });
     });
   });
 }

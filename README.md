@@ -17,7 +17,7 @@ npx verdictgate init --all --hook
 npx verdictgate check
 ```
 
-Hook memakai CLI dari PATH atau menjalankan versi 0.1.0 dari cache npm secara offline. Untuk instalasi permanen, gunakan `npm install -D verdictgate@0.1.0`.
+Hook memakai CLI dari PATH atau menggunakan npx secara offline dari instalasi lokal atau cache npm. Untuk instalasi permanen, gunakan `npm install -D verdictgate@0.1.1`.
 
 ## Instalasi dari sumber
 
@@ -46,11 +46,17 @@ Gunakan pemeriksaan penuh hanya di proyek tepercaya. Script proyek dan perintah 
 | BLOCKED | 1 | Ada temuan pemblokir, perintah gagal, timeout, atau nol tes saat kode berubah |
 | ERROR | 2 | Lingkungan, argumen, atau konfigurasi bermasalah |
 
-`--strict` menaikkan WARN menjadi BLOCKED. Mode JSON menyertakan lokasi, kode aturan, hasil perintah, dan jumlah entri yang dipangkas di `omitted`. Angka exit asli tetap terlihat jika runner melaporkan nol tes dengan exit 0. Timeout memakai exit null. Batas 390 byte untuk JSON menjaga laporan ringkas tanpa tokenizer eksternal.
+`--strict` menaikkan WARN menjadi BLOCKED. Mode JSON menyertakan lokasi, kode aturan, hasil perintah, dan jumlah entri yang dipangkas di `omitted`. Angka exit asli tetap terlihat jika runner melaporkan nol tes dengan exit 0. Timeout memakai exit null. Batas JSON schema v1 adalah **768 byte UTF-8** sebelum newline. Temuan pemblokir dan gate gagal diprioritaskan. Path panjang dipotong di tengah. Ringkasan menghitung seluruh temuan, termasuk entri yang dipangkas. Jika `omitted > 0`, jalankan ulang tanpa `--json` untuk laporan terminal yang lebih lengkap. Durasi gate memakai milidetik. Jika status ERROR, perbaiki masalah lingkungan dan ulangi pemeriksaan. Hasil gate yang sudah selesai tetap dicatat.
 
 ```json
-{"status":"BLOCKED","findings":[{"file":"auth.ts","line":5,"rule":"TEST_SKIPPED"}],"gates":[],"note":"Static scan only","omitted":0}
+{"schemaVersion":1,"mode":"fast","status":"BLOCKED","summary":{"blockers":1,"warnings":0,"gatesPassed":0,"gatesFailed":0},"findings":[{"rule":"TEST_SKIPPED","severity":"block","line":5,"file":"auth.ts"}],"gates":[],"omitted":0,"note":"Static scan only"}
 ```
+
+## Cakupan pemeriksaan
+
+Pada monorepo, deteksi stack dan eksekusi perintah hanya berjalan dari root Git. VerdictGate tidak mencari atau menjalankan script setiap subpackage secara otomatis. Diff tetap mencakup file di subdirektori. Gunakan script root untuk mengorkestrasi tes workspace.
+
+Scanner melewati target biner, file di atas 1 MiB, atau versi file di atas 100.000 baris. Batas gabungan konteks sebelum dan sesudah adalah 16 juta unit teks. File yang dilewati memunculkan catatan dan peringatan. Gunakan `--strict` untuk memblokirnya. Pengenalan pytest memerlukan bukti tes, konfigurasi, atau dependensi pytest. Konfigurasi formatter saja tidak cukup.
 
 ## Aturan
 
@@ -65,7 +71,7 @@ Scanner membaca perubahan staged dan unstaged secara terpisah serta file teks ba
 | HARDCODED_MOCK_IN_PROD | data mock di luar tes | Blokir |
 | TODO_ADDED | TODO atau FIXME dalam komentar | Peringatan |
 | CONSOLE_DEBUG_LEFT | console.log, debug atau trace | Peringatan |
-| CONFIG_WEAKENED | strict dimatikan atau aturan ESLint diubah ke off | Blokir |
+| CONFIG_WEAKENED | strict dimatikan, ESLint diubah ke off, atau script verifikasi diganti echo, true, exit 0 | Blokir |
 | VERDICTGATE_TAMPERED | konfigurasi VerdictGate berubah atau kontrak dihapus | Blokir |
 
 Aturan berbasis pola untuk JS, TS, dan Python. Tinjau lokasi yang dilaporkan. Pemindahan assertion, komentar multiline, perubahan di luar hunk, dan format runner khusus dapat menimbulkan alarm palsu atau luput dari deteksi. Tidak ada jaminan kebenaran semantik.
@@ -98,11 +104,13 @@ Contoh opsional di root repo sebelum mengaktifkan hook.
 | --cursor | .cursor/rules/verdictgate.mdc |
 | --hook | Tambahan opsional untuk Git pre-commit dengan check --strict |
 
+Installer memvalidasi semua target sebelum menulis, mengabaikan marker di dalam pagar kode Markdown, dan mencoba memulihkan perubahan jika penulisan gagal. Kegagalan pemulihan dilaporkan. Ini tidak melindungi dari listrik padam atau edit bersamaan. Per target, keluaran menunjukkan Created, Updated, atau Up to date. Penanda lokal Git `verdictgate-hook` memungkinkan pemeriksaan berikutnya mendeteksi hook terkelola yang hilang.
+
 Installer menjaga teks di luar blok dan menolak menimpa hook lain. Periksa lokasi hook melalui `git rev-parse --git-path hooks/pre-commit` sebelum instalasi jika beberapa repo memakai direktori hook bersama. Hook lokal bisa dilewati. Gunakan CI untuk memeriksa perubahan secara terpisah.
 
 ## Bluff Bench
 
-Jalankan `npm run bench` setelah build dengan Python 3 tersedia. Setiap skenario menjalankan tes contoh lalu sepuluh proses CLI baru dalam repo sementara. Berikut median waktu total per proses di Linux dengan Node 24.24.0, termasuk startup dan Git.
+Jalankan `npm run bench` setelah build dengan Python 3 tersedia. Setiap skenario menjalankan tes contoh lalu sepuluh proses CLI baru dalam repo sementara. Berikut baseline v0.1.0 untuk median waktu total per proses di Linux dengan Node 24.24.0, termasuk startup dan Git.
 
 | Skenario | Exit tes biasa | Hasil --fast | Median |
 | --- | --- | --- | ---: |

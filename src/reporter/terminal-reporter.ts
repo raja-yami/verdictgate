@@ -1,21 +1,51 @@
-import { json } from "./json-reporter";
 import type { Receipt } from "../types";
-export function terminal(r: Receipt) {
-  const {
-    status,
-    note,
-    findings,
-    gates,
-    omitted,
-  }: Receipt & { omitted: number } = JSON.parse(json(r));
-  return [
-    status,
-    note,
-    ...(findings ?? []).map((f) => f.rule + " " + f.file + ":" + f.line),
-    ...(gates ?? []).map(
-      (g) => g.name + " exit=" + g.exit + " " + (g.error || ""),
+import { ordered, failed } from "./receipt";
+import { registry } from "../scanner/registry";
+export function terminal(input: Receipt) {
+  const r = ordered(input),
+    s = r.summary;
+  const gates = r.gates.map(
+    (g) =>
+      g.name +
+      " exit=" +
+      g.exit +
+      " " +
+      g.durationMs +
+      "ms " +
+      (g.error || g.summary || ""),
+  );
+  const rows = [
+    ...new Set(
+      r.findings.map(
+        (f) =>
+          f.rule +
+          " " +
+          (f.file.length > 120
+            ? f.file.slice(0, 38) + "..." + f.file.slice(-79)
+            : f.file) +
+          ":" +
+          f.line +
+          " " +
+          (f.message || registry[f.rule].description),
+      ),
     ),
-    omitted ? "+" + omitted + " more" : "",
+  ];
+  return [
+    r.status + " (" + r.mode + ")",
+    r.note,
+    ...gates.slice(0, r.gates.filter(failed).length),
+    ...rows,
+    ...gates.slice(s.gatesFailed),
+    s.blockers +
+      " blockers, " +
+      s.warnings +
+      " warnings, gates " +
+      s.gatesPassed +
+      " passed / " +
+      s.gatesFailed +
+      " failed, " +
+      r.gates.reduce((sum, g) => sum + g.durationMs, 0) +
+      "ms",
   ]
     .filter(Boolean)
     .join("\n")

@@ -5,22 +5,45 @@ export type Config = {
   timeoutMs: number;
   testCommand?: string;
 };
-export type Line = { file: string; line: number; added: boolean; text: string };
-export type Rule =
-  | "TEST_SKIPPED"
-  | "ASSERTION_REMOVED"
-  | "EMPTY_CATCH"
-  | "TYPE_SUPPRESSION"
-  | "HARDCODED_MOCK_IN_PROD"
-  | "TODO_ADDED"
-  | "CONSOLE_DEBUG_LEFT"
-  | "CONFIG_WEAKENED"
-  | "VERDICTGATE_TAMPERED";
-export type CheatFinding = { file: string; line: number; rule: Rule };
-export type GateResult = { name: string; exit: number | null; error?: string };
+import type { Rule } from "./scanner/registry";
+export type { Rule };
+export type Line = {
+  file: string;
+  line: number;
+  text: string;
+  added: boolean;
+  code?: string;
+  comment?: string;
+  managed?: boolean;
+  pair?: string;
+  weakened?: boolean;
+};
+export type CheatFinding = {
+  file: string;
+  line: number;
+  rule: Rule;
+  severity: "block" | "warn";
+  message?: string;
+};
+export type GateResult = {
+  name: string;
+  exit: number | null;
+  durationMs: number;
+  error?: string;
+  summary?: string;
+};
 export type Receipt = {
+  schemaVersion: 1;
   status: Verdict;
+  mode: "full" | "fast" | "no-exec";
+  summary: {
+    blockers: number;
+    warnings: number;
+    gatesPassed: number;
+    gatesFailed: number;
+  };
   findings: CheatFinding[];
   gates: GateResult[];
+  omitted: number;
   note?: string;
 };

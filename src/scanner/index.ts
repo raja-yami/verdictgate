@@ -1,28 +1,43 @@
 import type { Line, Rule, CheatFinding } from "../types";
-import { filter } from "./prefilter";
+import { lexer } from "./prefilter";
 import { skip, assertion } from "./rules/test-integrity";
 import { hidden } from "./rules/error-hiding";
 import { cast, suppression } from "./rules/type-bypass";
 import { mock, debug, todo } from "./rules/prod-hygiene";
-import { protectedPath, weakened } from "./rules/anti-tamper";
-export const source = /\.(?:[mc]?[jt]sx?|pyi?)$/i;
+import { registry, source, protectedPath, configuration } from "./registry";
+import { weakened } from "./rules/anti-tamper";
 export function scan(lines: Line[], allow: string[] = []) {
   const results: CheatFinding[] = [];
-  const rows = lines.map((l) => ({
-    ...l,
-    ...filter(l.text, l.file.endsWith(".py")),
-  }));
-  const replacements = new Set(
-    rows
-      .filter((l) => l.added && assertion.test(l.code))
-      .map((l) => l.file + ":" + l.line),
-  );
+  const filters = new Map<string, ReturnType<typeof lexer>>();
+  const rows = lines.map((l) => {
+    const key = l.file + ":" + l.added;
+    if (!filters.has(key)) filters.set(key, lexer(/\.pyi?$/.test(l.file)));
+    return { ...filters.get(key)!(l.text), ...l };
+  });
+  let replacements = rows.filter(
+    (r) => r.added && source.test(r.file) && assertion.test(r.code),
+  ).length;
+  const configs = rows.filter((r) => configuration.test(r.file));
+  const plus = configs
+    .filter((r) => r.added)
+    .map((r) => r.text)
+    .join("");
+  const minus = configs
+    .filter((r) => !r.added)
+    .map((r) => r.text)
+    .join("");
   for (const [i, r] of rows.entries()) {
     const { file, line, added, text, code, comment } = r;
-    const flag = (rule: Rule) => results.push({ file, line, rule });
+    const flag = (rule: Rule) => {
+      const def = registry[rule];
+      if (def.scope.test(file))
+        results.push({ file, line, rule, severity: def.severity });
+    };
     if (
       protectedPath.test(file) ||
-      (!added && /^(AGENTS|CLAUDE)\.md$/.test(file) && /verdictgate/i.test(text))
+      r.managed ||
+      (/^(AGENTS|CLAUDE)\.md$/.test(file) &&
+        /<!-- verdictgate:(start|end) -->/.test(text))
     ) {
       flag("VERDICTGATE_TAMPERED");
       continue;
@@ -33,10 +48,11 @@ export function scan(lines: Line[], allow: string[] = []) {
       )
     )
       continue;
-    if (weakened(file, text, added)) flag("CONFIG_WEAKENED");
+    if (r.weakened ?? weakened(file, text, added, added ? minus : plus))
+      flag("CONFIG_WEAKENED");
     if (!source.test(file)) continue;
     if (!added) {
-      if (assertion.test(code) && !replacements.has(file + ":" + line))
+      if (assertion.test(code) && replacements-- <= 0)
         flag("ASSERTION_REMOVED");
       continue;
     }

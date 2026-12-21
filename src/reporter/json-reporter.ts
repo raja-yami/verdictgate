@@ -1,26 +1,67 @@
 import type { Receipt } from "../types";
-export function json(r: Receipt) {
-  const findings = r.findings
-    .slice(0, 3)
-    .map((f) => ({ ...f, file: f.file.slice(-60) }));
-  const gates = [...r.gates].sort(
-    (a, b) => Number(!!b.error) - Number(!!a.error),
-  );
-  const format = () =>
-    JSON.stringify({
-      ...r,
-      findings,
-      gates,
-      omitted:
-        r.findings.length + r.gates.length - findings.length - gates.length,
-    });
-  while (Buffer.byteLength(format()) > 390) {
-    if (findings.length > 1) findings.pop();
-    else if (gates.length > 1) gates.pop();
-    else if (gates[0]?.error && gates[0].error.length > 16)
-      gates[0] = { ...gates[0], error: gates[0].error.slice(0, 16) };
-    else if (findings.length) findings.pop();
-    else return JSON.stringify({ status: r.status, note: "Output truncated" });
+import { ordered, failed } from "./receipt";
+const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
+function clip(s: string, max: number) {
+  if (bytes(s) <= max) return s;
+  const chars = Array.from(s);
+  let n = Math.min(chars.length, max);
+  while (n > 0) {
+    const cut =
+      chars.slice(0, Math.floor(n / 3)).join("") +
+      "..." +
+      chars.slice(-Math.ceil((2 * n) / 3)).join("");
+    if (bytes(cut) <= max) return cut;
+    n--;
   }
-  return format();
+  return "...";
+}
+export function json(input: Receipt) {
+  const r = ordered(input);
+  const out: Receipt = {
+    ...r,
+    findings: [],
+    gates: [],
+    omitted: r.omitted + r.findings.length + r.gates.length,
+    note: r.note ? clip(r.note, 128) : undefined,
+  };
+  const seen = new Set<string>();
+  const compact = r.findings.length > 20;
+  function add<T>(list: T[], item: T) {
+    const key = JSON.stringify(item);
+    if (seen.has(key)) return;
+    seen.add(key);
+    list.push(item);
+    out.omitted--;
+    if (bytes(out) > 768) {
+      list.pop();
+      out.omitted++;
+    }
+  }
+  function gates(bad: boolean) {
+    for (const g of r.gates.filter((g) => failed(g) === bad)) {
+      add(out.gates, {
+        ...g,
+        name: clip(g.name, 36),
+        error: g.error ? clip(g.error, compact ? 24 : 100) : undefined,
+        summary: g.summary ? clip(g.summary, 48) : undefined,
+      });
+    }
+  }
+  function findings(severity: "block" | "warn") {
+    for (const f of r.findings) {
+      if (f.severity !== severity) continue;
+      add(out.findings, {
+        rule: f.rule,
+        severity: f.severity,
+        line: f.line,
+        file: clip(f.file, compact ? 24 : 112),
+      });
+      if (out.findings.length >= 7) break;
+    }
+  }
+  gates(true);
+  findings("block");
+  gates(false);
+  findings("warn");
+  return JSON.stringify(out);
 }
