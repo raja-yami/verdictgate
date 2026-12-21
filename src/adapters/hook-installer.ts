@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 export function hook(script: string) {
+  script = script.replaceAll("\r\n", "\n");
   const path = git("rev-parse", "--git-path", "hooks/pre-commit").trim();
   mkdirSync(dirname(path), { recursive: true });
   if (existsSync(path)) {

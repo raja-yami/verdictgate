@@ -1,5 +1,5 @@
 export const protectedPath =
-  /^(?:\.antibluff\.json|\.agents\/skills\/antibluff\/SKILL\.md|\.cursor\/rules\/antibluff\.mdc)$/i;
+  /^(?:\.verdictgate\.json|\.agents\/skills\/verdictgate\/SKILL\.md|\.cursor\/rules\/verdictgate\.mdc)$/i;
 export function weakened(file: string, text: string, added: boolean) {
   if (/(^|\/)tsconfig[^/]*\.json$/i.test(file))
     return (

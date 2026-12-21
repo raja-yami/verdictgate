@@ -19,11 +19,11 @@ function install(path: string, name: string, merge = false) {
 export function init(flags: Set<string>) {
   const use = (flag: string) =>
     !flags.size || flags.has("--all") || flags.has(flag);
-  if (use("--skill")) install(".agents/skills/antibluff/SKILL.md", "SKILL.md");
+  if (use("--skill")) install(".agents/skills/verdictgate/SKILL.md", "SKILL.md");
   if (use("--agents-md"))
     for (const path of ["AGENTS.md", "CLAUDE.md"])
       install(path, "agents-snippet.md", true);
   if (use("--cursor"))
-    install(".cursor/rules/antibluff.mdc", "cursor-rule.mdc");
+    install(".cursor/rules/verdictgate.mdc", "cursor-rule.mdc");
   if (flags.has("--hook")) hook(template("pre-commit.sh"));
 }

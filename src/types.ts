@@ -15,7 +15,7 @@ export type Rule =
   | "TODO_ADDED"
   | "CONSOLE_DEBUG_LEFT"
   | "CONFIG_WEAKENED"
-  | "ANTI_BLUFF_TAMPERED";
+  | "VERDICTGATE_TAMPERED";
 export type CheatFinding = { file: string; line: number; rule: Rule };
 export type GateResult = { name: string; exit: number | null; error?: string };
 export type Receipt = {

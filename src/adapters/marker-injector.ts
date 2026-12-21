@@ -1,6 +1,6 @@
 export function inject(input: string, block: string) {
-  const start = "<!-- antibluff:start -->",
-    end = "<!-- antibluff:end -->";
+  const start = "<!-- verdictgate:start -->",
+    end = "<!-- verdictgate:end -->";
   const i = input.indexOf(start),
     j = input.indexOf(end);
   const nl = input.includes("\r\n") ? "\r\n" : "\n";
@@ -13,6 +13,6 @@ export function inject(input: string, block: string) {
     i !== input.lastIndexOf(start) ||
     j !== input.lastIndexOf(end)
   )
-    throw Error("Invalid antibluff markers");
+    throw Error("Invalid verdictgate markers");
   return input.slice(0, i) + content + input.slice(j + end.length);
 }

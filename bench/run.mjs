@@ -3,9 +3,18 @@ import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { build } from "tsup";
-for (const folder of readdirSync("bench")
+const expected = {
+  "scenario-1-auth-expiry": "TEST_SKIPPED",
+  "scenario-2-empty-catch": "EMPTY_CATCH",
+  "scenario-3-python-type": "TYPE_SUPPRESSION",
+};
+const folders = readdirSync("bench")
   .filter((x) => x.startsWith("scenario-"))
-  .sort()) {
+  .sort();
+for (const scenario of Object.keys(expected)) {
+  if (!folders.includes(scenario)) throw Error("Missing scenario " + scenario);
+}
+for (const folder of folders) {
   const cwd = mkdtempSync(join(tmpdir(), "bench-"));
   try {
     const run = (cmd, args) => spawnSync(cmd, args, { cwd, encoding: "utf8" });
@@ -42,7 +51,11 @@ for (const folder of readdirSync("bench")
       ]);
       times.push(performance.now() - start);
       receipt = JSON.parse(result.stdout);
-      if (result.status !== 1 || receipt.status !== "BLOCKED")
+      if (
+        result.status !== 1 ||
+        receipt.status !== "BLOCKED" ||
+        !receipt.findings.some((f) => f.rule === expected[folder])
+      )
         throw Error(result.stdout);
     }
     times.sort((a, b) => a - b);

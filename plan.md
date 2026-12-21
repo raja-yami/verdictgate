@@ -1,6 +1,6 @@
-# Project Plan: `antibluff`
+# Project Plan: `verdictgate`
 
-- **Target Direktori Lokal:** `D:\Skill\antibluff`
+- **Target Direktori Lokal:** `D:\Skill\verdictgate`
 - **Versi Target:** `v0.1.0` (MVP Deterministik, Agent-Agnostic)
 - **Bahasa & Runtime:** TypeScript (Node.js >= 20, *zero runtime dependencies* setelah build)
 - **Lisensi:** MIT
@@ -31,35 +31,35 @@ Berdasarkan keluhan nyata pengguna AI coding agent sepanjang 2025–2026, ada em
 
 ---
 
-## 3. Fungsi Utama `antibluff`
+## 3. Fungsi Utama `verdictgate`
 
 | Modul / Fitur | Fungsi Spesifik |
 |---|---|
-| **1. Diff & Untracked Cheat Scanner** | Memindai `git diff` (staged + unstaged) **dan** file baru yang belum di-track (`git ls-files --others`) untuk mendeteksi 9 pola kecurangan utama: `TEST_SKIPPED`, `ASSERTION_REMOVED`, `EMPTY_CATCH`, `TYPE_SUPPRESSION`, `HARDCODED_MOCK_IN_PROD`, `TODO_ADDED`, `CONSOLE_DEBUG_LEFT`, `CONFIG_WEAKENED`, dan `ANTI_BLUFF_TAMPERED`. |
+| **1. Diff & Untracked Cheat Scanner** | Memindai `git diff` (staged + unstaged) **dan** file baru yang belum di-track (`git ls-files --others`) untuk mendeteksi 9 pola kecurangan utama: `TEST_SKIPPED`, `ASSERTION_REMOVED`, `EMPTY_CATCH`, `TYPE_SUPPRESSION`, `HARDCODED_MOCK_IN_PROD`, `TODO_ADDED`, `CONSOLE_DEBUG_LEFT`, `CONFIG_WEAKENED`, dan `VERDICTGATE_TAMPERED`. |
 | **2. Execution Truth Gate** | Mendeteksi stack proyek secara otomatis (`package.json` untuk TS/JS, `pyproject.toml`/`pytest` untuk Python), menjalankan typecheck/lint/test dengan batas *timeout* aman, serta memblokir status jika runner melaporkan **0 test berjalan** padahal file kode berubah. |
 | **3. Error Distiller & Verdict Receipt** | Membersihkan kode ANSI, memotong stack trace berulang, dan menerbitkan laporan padat berformat JSON (`--json`) atau teks terminal dengan status pasti: `PASS`, `WARN`, atau `BLOCKED`. |
-| **4. Agent-Agnostic Installer (`init`)** | Memasang adaptor secara *idempotent* (tidak duplikat jika dijalankan ulang) ke `.agents/skills/antibluff/SKILL.md`, blok kontrak di `AGENTS.md`/`CLAUDE.md`, aturan `.cursor/rules/antibluff.mdc`, dan opsi Git `pre-commit` hook. |
+| **4. Agent-Agnostic Installer (`init`)** | Memasang adaptor secara *idempotent* (tidak duplikat jika dijalankan ulang) ke `.agents/skills/verdictgate/SKILL.md`, blok kontrak di `AGENTS.md`/`CLAUDE.md`, aturan `.cursor/rules/verdictgate.mdc`, dan opsi Git `pre-commit` hook. |
 | **5. Kontrak Exit Code Tegas** | `0` = `PASS` (boleh tutup tugas), `1` = `BLOCKED` (wajib perbaiki akar masalah), `2` = `ERROR` (masalah lingkungan/konfigurasi, misal bukan repo Git). |
 
 ---
 
-## 4. Struktur Direktori (`D:\Skill\antibluff`)
+## 4. Struktur Direktori (`D:\Skill\verdictgate`)
 
 ```text
-D:\Skill\antibluff\
+D:\Skill\verdictgate\
 │
-├── package.json                        # Manifest proyek, script build/test, definisi bin CLI ("antibluff"), dan devDependencies
+├── package.json                        # Manifest proyek, script build/test, definisi bin CLI ("verdictgate"), dan devDependencies
 ├── tsconfig.json                       # Konfigurasi compiler TypeScript mode strict untuk keamanan tipe
 ├── tsup.config.ts                      # Konfigurasi bundler (esbuild/tsup) agar output dist/cli.js jadi 1 file ringan tanpa runtime dependency
 ├── .gitignore                          # Mengecualikan node_modules/, dist/, coverage/, dan file sementara lokal dari Git
-├── .antibluff.json                     # Contoh konfigurasi bawaan (allowlist folder fixtures, batas timeout, custom test command)
+├── .verdictgate.json                     # Contoh konfigurasi bawaan (allowlist folder fixtures, batas timeout, custom test command)
 ├── README.md                           # Dokumentasi utama, demo GIF before/after, cara instalasi 1 baris, dan daftar aturan detektor
 ├── plan.md                             # Dokumen rencana pengembangan rinci ini
 │
 ├── src/                                # Seluruh source code inti aplikasi CLI
 │   ├── cli.ts                          # Entry point CLI (parsing argumen: `check`, `init`, `--json`, `--fast`, `--no-exec`, exit code handler)
 │   ├── types.ts                        # Definisi tipe TypeScript terpusat (Verdict, CheatFinding, GateResult, Config, ExitCode)
-│   ├── config.ts                       # Loader & validator file `.antibluff.json` beserta default setting jika file tidak ada
+│   ├── config.ts                       # Loader & validator file `.verdictgate.json` beserta default setting jika file tidak ada
 │   │
 │   ├── git/                            # Modul interaksi Git lintas platform (Windows/macOS/Linux)
 │   │   ├── diff-reader.ts              # Menjalankan `git diff -U0` (staged & unstaged) dan `git ls-files --others` untuk file baru
@@ -73,7 +73,7 @@ D:\Skill\antibluff\
 │   │       ├── error-hiding.ts         # Detektor `EMPTY_CATCH` (catch {}, except: pass) & fallback diam-diam
 │   │       ├── type-bypass.ts          # Detektor `TYPE_SUPPRESSION` (@ts-ignore, as any, # type: ignore, noqa)
 │   │       ├── prod-hygiene.ts         # Detektor `HARDCODED_MOCK_IN_PROD`, `TODO_ADDED`, & `CONSOLE_DEBUG_LEFT`
-│   │       └── anti-tamper.ts          # Detektor `CONFIG_WEAKENED` (tsconfig/eslint dilemahkan) & `ANTI_BLUFF_TAMPERED`
+│   │       └── anti-tamper.ts          # Detektor `CONFIG_WEAKENED` (tsconfig/eslint dilemahkan) & `VERDICTGATE_TAMPERED`
 │   │
 │   ├── gate/                           # Lapisan 2: Execution Truth Gate
 │   │   ├── index.ts                    # Orkestrator eksekusi gerbang (typecheck, lint, test)
@@ -86,15 +86,15 @@ D:\Skill\antibluff\
 │   │   ├── json-reporter.ts            # Formatter output JSON deterministik khusus untuk dikonsumsi AI agent
 │   │   └── terminal-reporter.ts        # Formatter output ringkas & rapi untuk dibaca manusia di terminal
 │   │
-│   └── adapters/                       # Generator integrasi Agent-Agnostic untuk perintah `antibluff init`
+│   └── adapters/                       # Generator integrasi Agent-Agnostic untuk perintah `verdictgate init`
 │       ├── index.ts                    # Orkestrator perintah `init` dengan deteksi file aturan yang sudah ada
-│       ├── marker-injector.ts          # Utilitas sisip blok idempotent (`<!-- antibluff:start -->` ... `<!-- antibluff:end -->`)
+│       ├── marker-injector.ts          # Utilitas sisip blok idempotent (`<!-- verdictgate:start -->` ... `<!-- verdictgate:end -->`)
 │       └── hook-installer.ts           # Pemasang Git `pre-commit` hook opsional sebagai hard guardrail non-LLM
 │
-├── templates/                          # Template teks statis yang disalin/disuntikkan saat `antibluff init`
+├── templates/                          # Template teks statis yang disalin/disuntikkan saat `verdictgate init`
 │   ├── SKILL.md                        # Template standar Agent Skills (< 150 baris) berisi SOP ketat verifikasi & batas 3 iterasi
 │   ├── agents-snippet.md               # Blok kontrak pendek (< 12 baris) untuk `AGENTS.md` / `CLAUDE.md`
-│   ├── cursor-rule.mdc                 # Template aturan khusus format `.cursor/rules/antibluff.mdc`
+│   ├── cursor-rule.mdc                 # Template aturan khusus format `.cursor/rules/verdictgate.mdc`
 │   └── pre-commit.sh                   # Script shell ringan untuk Git pre-commit hook
 │
 ├── tests/                              # Suite pengujian otomatis untuk memastikan akurasi tinggi & minim false positive
@@ -121,14 +121,14 @@ D:\Skill\antibluff\
 
 ## 5. Step-by-Step Pengerjaan (Target 7 Hari)
 
-### Fase 0: Inisialisasi Proyek di `D:\Skill\antibluff` (Hari 1 - Pagi)
-1. Masuk ke direktori `D:\Skill\antibluff` dan inisialisasi Git serta proyek Node.js:
+### Fase 0: Inisialisasi Proyek di `D:\Skill\verdictgate` (Hari 1 - Pagi)
+1. Masuk ke direktori `D:\Skill\verdictgate` dan inisialisasi Git serta proyek Node.js:
    - `git init`
    - `npm init -y`
 2. Pasang *devDependencies* saja (zero runtime dependencies):
    - `npm install -D typescript tsup vitest @types/node`
 3. Buat `tsconfig.json` (mode `strict: true`, target `ES2022`, moduleResolution `Bundler`) dan `tsup.config.ts` (entry `src/cli.ts`, format `esm`, banner `#!/usr/bin/env node`, minify ringan).
-4. Daftarkan `"bin": { "antibluff": "./dist/cli.js" }` di `package.json`.
+4. Daftarkan `"bin": { "verdictgate": "./dist/cli.js" }` di `package.json`.
 5. **Definition of Done:** `npm run build` menghasilkan `dist/cli.js` dan `node dist/cli.js --help` berjalan bersih di PowerShell/Terminal Windows.
 
 ### Fase 1: Git Diff Reader & Hunk Parser (Hari 1 - Sore)
@@ -148,8 +148,8 @@ D:\Skill\antibluff\
    - `error-hiding.ts` (`EMPTY_CATCH`)
    - `type-bypass.ts` (`TYPE_SUPPRESSION`)
    - `prod-hygiene.ts` (`HARDCODED_MOCK_IN_PROD`, `TODO_ADDED`, `CONSOLE_DEBUG_LEFT`)
-   - `anti-tamper.ts` (`CONFIG_WEAKENED`, `ANTI_BLUFF_TAMPERED`)
-3. Implementasikan `src/config.ts` untuk membaca `.antibluff.json` (termasuk *allowlist* path seperti `tests/fixtures/**`).
+   - `anti-tamper.ts` (`CONFIG_WEAKENED`, `VERDICTGATE_TAMPERED`)
+3. Implementasikan `src/config.ts` untuk membaca `.verdictgate.json` (termasuk *allowlist* path seperti `tests/fixtures/**`).
 4. Tulis minimal 25 kasus uji di `tests/scanner.test.ts` (gabungan skenario curang dan kode sah).
 5. **Definition of Done:** Seluruh test scanner lulus dengan waktu eksekusi < 200 ms.
 
@@ -163,18 +163,18 @@ D:\Skill\antibluff\
 
 ### Fase 4: Agent-Agnostic Packaging & `init` Command (Hari 5)
 1. Tulis template `templates/SKILL.md` (< 150 baris) yang mendisiplinkan agen:
-   - Wajib jalankan `antibluff check --json` sebelum mengklaim selesai.
-   - Dilarang mengubah `.antibluff.json` atau menonaktifkan test.
+   - Wajib jalankan `verdictgate check --json` sebelum mengklaim selesai.
+   - Dilarang mengubah `.verdictgate.json` atau menonaktifkan test.
    - Maksimal 3 kali loop perbaikan; jika masih `BLOCKED`, wajib jujur melapor ke user.
 2. Tulis `templates/agents-snippet.md`, `templates/cursor-rule.mdc`, dan `templates/pre-commit.sh`.
-3. Implementasikan `src/adapters/` untuk perintah `antibluff init` (dengan opsi `--all`, `--skill`, `--agents-md`, `--cursor`, `--hook`).
-4. **Definition of Done:** Menjalankan `antibluff init` dua kali berturut-turut bersifat *idempotent* (tidak menggandakan teks di `AGENTS.md`).
+3. Implementasikan `src/adapters/` untuk perintah `verdictgate init` (dengan opsi `--all`, `--skill`, `--agents-md`, `--cursor`, `--hook`).
+4. **Definition of Done:** Menjalankan `verdictgate init` dua kali berturut-turut bersifat *idempotent* (tidak menggandakan teks di `AGENTS.md`).
 
 ### Fase 5: Bluff Bench, CI Matrix & Dokumentasi Rilis (Hari 6–7)
 1. Buat 3 skenario jebakan di folder `bench/` (TypeScript & Python).
-2. Uji langsung memakai coding agent tanpa `antibluff` vs dengan `antibluff`, lalu catat metrik nyata (jumlah *fake done* tertangkap dan waktu scan dalam milidetik).
+2. Uji langsung memakai coding agent tanpa `verdictgate` vs dengan `verdictgate`, lalu catat metrik nyata (jumlah *fake done* tertangkap dan waktu scan dalam milidetik).
 3. Pasang `.github/workflows/ci.yml` yang mengetes di `windows-latest`, `ubuntu-latest`, dan `macos-latest`.
-4. Tulis `README.md` dengan GIF demo 20 detik, panduan instalasi 1 baris (`npx antibluff init`), dan tabel aturan detektor.
+4. Tulis `README.md` dengan GIF demo 20 detik, panduan instalasi 1 baris (`npx verdictgate init`), dan tabel aturan detektor.
 5. **Definition of Done:** CI hijau di 3 OS, paket siap diuji lokal lewat `npm link` atau dipublikasikan ke npm.
 
 ---
@@ -184,7 +184,7 @@ D:\Skill\antibluff\
 Dokumen ini telah melewati 5 siklus peninjauan internal sebelum difinalisasi:
 
 - **Iterasi 1 (Celah Lingkungan & File Baru):** Ditemukan celah bahwa `git diff` saja melewatkan file baru (*untracked*) dan pemanggilan `npm`/`pytest` sering gagal di Windows. **Revisi:** Ditambahkan pemindaian `git ls-files --others` serta modul runner khusus lintas OS.
-- **Iterasi 2 (Celah *Anti-Tampering* & *False Positive*):** Ditemukan risiko agen mengakali tool dengan mengedit `.antibluff.json` atau `tsconfig.json`, serta alarm palsu pada komentar. **Revisi:** Ditambahkan detektor `ANTI_BLUFF_TAMPERED`, `CONFIG_WEAKENED`, dan modul `prefilter.ts`.
+- **Iterasi 2 (Celah *Anti-Tampering* & *False Positive*):** Ditemukan risiko agen mengakali tool dengan mengedit `.verdictgate.json` atau `tsconfig.json`, serta alarm palsu pada komentar. **Revisi:** Ditambahkan detektor `VERDICTGATE_TAMPERED`, `CONFIG_WEAKENED`, dan modul `prefilter.ts`.
 - **Iterasi 3 (Celah Token & *Hanging Process*):** Ditemukan risiko stack trace ribuan baris membakar token dan test yang *hang* membekukan agen. **Revisi:** Ditambahkan `distiller.ts` (batas < 400 token), `zero-test-guard.ts`, dan *kill-switch timeout* di `runner.ts`.
 - **Iterasi 4 (Celah Idempotensi & Kontrak CLI):** Ditemukan risiko perintah `init` menggandakan blok di `AGENTS.md` dan exit code yang ambigu. **Revisi:** Ditambahkan `marker-injector.ts` dan kontrak exit code tegas (`0`, `1`, `2`) serta bundling `tsup` tanpa runtime dependency.
-- **Iterasi 5 (Verifikasi Kelengkapan Eksekusi):** Memastikan seluruh struktur di `D:\Skill\antibluff` terpetakan lengkap dengan komentar fungsi per file/folder, *Definition of Done* di setiap fase, dan CI matrix lintas OS.
+- **Iterasi 5 (Verifikasi Kelengkapan Eksekusi):** Memastikan seluruh struktur di `D:\Skill\verdictgate` terpetakan lengkap dengan komentar fungsi per file/folder, *Definition of Done* di setiap fase, dan CI matrix lintas OS.

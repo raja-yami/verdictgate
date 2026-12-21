@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Config } from "./types";
 export function config(): Config {
-  const path = ".antibluff.json";
+  const path = ".verdictgate.json";
   const data = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
   const result = {
     allowlist: ["tests/fixtures/**"],
@@ -25,6 +25,6 @@ export function config(): Config {
     ("testCommand" in result &&
       (typeof result.testCommand !== "string" || !result.testCommand.trim()))
   )
-    throw Error("Invalid .antibluff.json");
+    throw Error("Invalid .verdictgate.json");
   return result;
 }

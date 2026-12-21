@@ -19,7 +19,7 @@ function report(receipt: Receipt) {
 async function main() {
   if (!command || command === "--help" || flags.has("--help")) {
     console.log(
-      "antibluff 0.1.0\n  check [--json] [--fast | --no-exec] [--strict]\n  init [--all | --skill --agents-md --cursor] [--hook]",
+      "verdictgate 0.1.0\n  check [--json] [--fast | --no-exec] [--strict]\n  init [--all | --skill --agents-md --cursor] [--hook]",
     );
     return;
   }
@@ -35,19 +35,19 @@ async function main() {
   process.chdir(git("rev-parse", "--show-toplevel").trimEnd());
   if (command === "init") {
     init(flags);
-    console.log("Installed antibluff adapters");
+    console.log("Installed verdictgate adapters");
     return;
   }
   const sets = changes();
   const unsafe = sets.some((rows) =>
-    rows.some((r) => r.file === ".antibluff.json"),
+    rows.some((r) => r.file === ".verdictgate.json"),
   );
   const settings = unsafe ? { allowlist: [], timeoutMs: 60000 } : config();
   const findings = sets.flatMap((rows) => {
     const fresh = new Set<string>();
     for (const [file, name] of [
-      [".agents/skills/antibluff/SKILL.md", "SKILL.md"],
-      [".cursor/rules/antibluff.mdc", "cursor-rule.mdc"],
+      [".agents/skills/verdictgate/SKILL.md", "SKILL.md"],
+      [".cursor/rules/verdictgate.mdc", "cursor-rule.mdc"],
     ]) {
       const lines = rows.filter((r) => r.file === file);
       if (

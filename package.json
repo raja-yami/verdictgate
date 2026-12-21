@@ -1,5 +1,5 @@
 {
-  "name": "antibluff",
+  "name": "verdictgate",
   "version": "0.1.0",
   "type": "module",
   "license": "MIT",
@@ -7,16 +7,18 @@
     "node": ">=20"
   },
   "bin": {
-    "antibluff": "./dist/cli.js"
+    "verdictgate": "./dist/cli.js"
   },
   "files": [
     "dist",
-    "templates"
+    "templates",
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run && npm run bench",
     "prepack": "npm run build",
     "bench": "node bench/run.mjs"
   },
@@ -26,6 +28,21 @@
     "typescript": "^5.9.3",
     "vitest": "^3.2.7"
   },
-  "description": "Offline Git diff and verification gate for coding agents",
-  "repository": "github:raja-yami/antibluff"
+  "description": "Detect cheating patterns in Git diffs and untracked files. Run a local execution truth gate for type checks, lint and tests, then report PASS, WARN or BLOCKED with compact evidence for coding agents.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/raja-yami/verdictgate.git"
+  },
+  "keywords": [
+    "verdictgate",
+    "git-diff",
+    "coding-agents",
+    "pre-commit",
+    "testing",
+    "cli"
+  ],
+  "homepage": "https://github.com/raja-yami/verdictgate#readme",
+  "bugs": {
+    "url": "https://github.com/raja-yami/verdictgate/issues"
+  }
 }

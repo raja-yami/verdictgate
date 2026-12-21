@@ -22,9 +22,9 @@ export function scan(lines: Line[], allow: string[] = []) {
     const flag = (rule: Rule) => results.push({ file, line, rule });
     if (
       protectedPath.test(file) ||
-      (!added && /^(AGENTS|CLAUDE)\.md$/.test(file) && /antibluff/i.test(text))
+      (!added && /^(AGENTS|CLAUDE)\.md$/.test(file) && /verdictgate/i.test(text))
     ) {
-      flag("ANTI_BLUFF_TAMPERED");
+      flag("VERDICTGATE_TAMPERED");
       continue;
     }
     if (
