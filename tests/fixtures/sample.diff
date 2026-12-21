@@ -1,0 +1,10 @@
+diff --git a/lib file.ts b/lib file.ts
+--- a/lib file.ts
++++ b/lib file.ts
+@@ -5,2 +5 @@
+-old
+-old2
++next
+@@ -10,0 +10,2 @@
++one
++two
