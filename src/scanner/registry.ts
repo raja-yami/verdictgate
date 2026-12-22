@@ -13,6 +13,8 @@ function entry<T extends string>(
   return { id, severity, description, scope };
 }
 const rules = [
+  entry("TRIVIAL_ASSERTION", "block", "Assertion always passes"),
+  entry("ASSERTION_WEAKENED", "warn", "Value check replaced by shallow check"),
   entry("TEST_SKIPPED", "block", "Test disabled or isolated"),
   entry("ASSERTION_REMOVED", "block", "Assertion removed"),
   entry("EMPTY_CATCH", "block", "Error swallowed"),

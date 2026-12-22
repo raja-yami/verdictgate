@@ -1,13 +1,14 @@
 import { spawn, spawnSync } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
-import { distill } from "../reporter/distiller";
-import { zero } from "./zero-test-guard";
+import { failureIds, distill } from "../reporter/distiller";
+import { metrics, zero } from "./zero-test-guard";
 import type { GateResult } from "../types";
 export function run(
   name: string,
   cmd: string,
   timeout: number,
-  changed: boolean,
+  _changed: boolean,
+  strict = false,
 ): Promise<GateResult> {
   const start = Date.now();
   return new Promise((resolve, reject) => {
@@ -69,14 +70,27 @@ export function run(
         });
         return;
       }
-      const empty =
-        changed && /test/.test(name) && zero(stripVTControlCharacters(log));
-      const error = empty
-        ? "ZERO_TESTS"
-        : exit !== 0
-          ? distill(log) || "FAILED"
-          : undefined;
-      resolve({ name, durationMs: Date.now() - start, exit, error });
+      const output = stripVTControlCharacters(log);
+      const test = name.includes("test");
+      const stats = test ? metrics(output) : undefined;
+      let error = exit !== 0 ? distill(log) || "FAILED" : undefined;
+      if (test && exit === 0) {
+        if (stats?.testsFailed) error = "FAILED_TESTS";
+        else if (!stats)
+          error = zero(output) ? "ZERO_TESTS" : "UNVERIFIED_TEST_OUTPUT";
+        else if (!stats.testsRan) error = "ZERO_TESTS";
+        else if (strict && (stats.testsSkipped || stats.expectedFailures))
+          error = "SKIPPED_OR_EXPECTED_FAILURES";
+        else if (!stats.testsPassed) error = "ZERO_TESTS";
+      }
+      resolve({
+        name,
+        durationMs: Date.now() - start,
+        exit,
+        error,
+        ...stats,
+        ...(test && exit !== 0 ? failureIds(output) : {}),
+      });
     });
   });
 }

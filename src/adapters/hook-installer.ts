@@ -1,10 +1,10 @@
 import { git } from "../git/diff-reader";
 import { existsSync, readFileSync, statSync } from "node:fs";
 export function hookPaths() {
-  return {
-    hook: git("rev-parse", "--git-path", "hooks/pre-commit").trimEnd(),
-    record: git("rev-parse", "--git-path", "verdictgate-hook").trimEnd(),
-  };
+  const [hook, record] = git(
+    "rev-parse", "--git-path", "hooks/pre-commit", "--git-path", "verdictgate-hook",
+  ).trimEnd().split(/\r?\n/);
+  return { hook, record };
 }
 export function hookChanged(expected: string) {
   const { hook, record } = hookPaths();

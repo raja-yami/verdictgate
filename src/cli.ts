@@ -1,3 +1,6 @@
+import { scope, snapshot } from "./git/scope";
+import { resolve } from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
 import { init, template } from "./adapters";
 import { config } from "./config";
 import { git, changes } from "./git/diff-reader";
@@ -19,24 +22,53 @@ const mode = flags.has("--fast")
     ? "no-exec"
     : "full";
 const fast = flags.has("--fast") || flags.has("--no-exec");
-function report(receipt: Receipt) {
+function report(receipt: Receipt, scope = "working-tree", tree?: string) {
   const exit: ExitCode =
     receipt.status === "ERROR" ? 2 : receipt.status === "BLOCKED" ? 1 : 0;
   process.exitCode = exit;
-  console.log(flags.has("--json") ? json(receipt) : terminal(receipt));
+  const output = flags.has("--json")
+    ? flags.has("--all-findings")
+      ? JSON.stringify(receipt)
+      : json(receipt)
+    : terminal(receipt, scope, tree);
+  process.stdout.write(output + "\n");
 }
 async function main() {
+  if (command === "-v" || command === "--version") {
+    process.stdout.write(__VERSION__ + "\n");
+    return;
+  }
+  const options = new Map<string, string>();
+  if (command === "check") {
+    for (let i = 0; i < args.length; i++) {
+      const key = args[i].split("=")[0];
+      if (!["--config", "--base", "--report-full"].includes(key)) continue;
+      const separate = args[i] === key;
+      const value = separate ? args[i + 1] : args[i].slice(key.length + 1);
+      if (!value || value.startsWith("-") || options.has(key))
+        throw Error("Invalid or missing " + key);
+      options.set(key, key === "--base" ? value : resolve(value));
+      args.splice(i--, separate ? 2 : 1);
+    }
+  }
   if (!command || command === "--help" || flags.has("--help")) {
     console.log(
       "verdictgate " +
         __VERSION__ +
-        "\n  check [--json] [--fast | --no-exec] [--strict]\n  init [--all | --skill --agents-md --cursor] [--hook]",
+        "\n  check [--json] [--fast | --no-exec] [--strict] [--config path] [--staged | --base ref] [--report-full path] [--all-findings]\n  init [--all | --skill --agents-md --cursor] [--hook]",
     );
     return;
   }
   const valid =
     command === "check"
-      ? ["--json", "--strict", "--fast", "--no-exec"]
+      ? [
+          "--all-findings",
+          "--staged",
+          "--json",
+          "--strict",
+          "--fast",
+          "--no-exec",
+        ]
       : ["--all", "--hook", "--skill", "--agents-md", "--cursor"];
   if (
     !["init", "check"].includes(command) ||
@@ -49,76 +81,149 @@ async function main() {
 
     return;
   }
-  const { sets, skipped, changed } = changes(template("agents-snippet.md"));
-  const unsafe = sets.some((rows) =>
-    rows.some((r) => r.file === ".verdictgate.json"),
+  const range = scope(
+    flags.has("--staged"),
+    options.get("--base"),
+    options.has("--report-full"),
   );
-  const settings = unsafe ? { allowlist: [], timeoutMs: 60000 } : config();
-  const findings = sets.flatMap((rows) => {
-    const fresh = new Set<string>();
-    for (const [file, name] of [
-      [".agents/skills/verdictgate/SKILL.md", "SKILL.md"],
-      [".cursor/rules/verdictgate.mdc", "cursor-rule.mdc"],
-    ]) {
-      const lines = rows.filter((r) => r.file === file);
-      if (
-        lines.length &&
-        lines.every((r, i) => r.added && r.line === i + 1) &&
-        lines
-          .map((r) => r.text)
-          .join("\n")
-          .trimEnd() === template(name).trimEnd()
-      )
-        fresh.add(file);
-    }
-    return scan(
-      rows.filter((r) => !fresh.has(r.file)),
-      settings.allowlist,
+  const hook =
+    !range.treeSha && !range.baseSha && hookChanged(template("pre-commit.sh"));
+  const scopeName = range.treeSha
+    ? "staged"
+    : range.baseSha
+      ? "base"
+      : "working-tree";
+  const { sets, skipped, changed, diffSha256 } = changes(
+    template("agents-snippet.md"),
+    range,
+  );
+  const result = await snapshot(range.treeSha, async () => {
+    const unsafe = sets.some((rows) =>
+      rows.some((r) => r.file === ".verdictgate.json"),
     );
-  });
-  if (hookChanged(template("pre-commit.sh")))
-    findings.push({
-      file: ".git/hooks/pre-commit",
-      line: 1,
-      rule: "VERDICTGATE_TAMPERED",
-      severity: registry.VERDICTGATE_TAMPERED.severity,
+    const external = options.get("--config");
+    const configSource = external
+      ? "external"
+      : !unsafe && existsSync(".verdictgate.json")
+        ? "repo"
+        : "default";
+    const settings =
+      unsafe && !external
+        ? { allowlist: [], timeoutMs: 60000 }
+        : config(external);
+    const findings = sets.flatMap((rows) => {
+      const fresh = new Set<string>();
+      for (const [file, name] of [
+        [".agents/skills/verdictgate/SKILL.md", "SKILL.md"],
+        [".cursor/rules/verdictgate.mdc", "cursor-rule.mdc"],
+      ]) {
+        const lines = rows.filter((r) => r.file === file);
+        if (
+          lines.length &&
+          lines.every((r, i) => r.added && r.line === i + 1) &&
+          lines
+            .map((r) => r.text)
+            .join("\n")
+            .trimEnd() === template(name).trimEnd()
+        )
+          fresh.add(file);
+      }
+      return scan(
+        rows.filter((r) => !fresh.has(r.file)),
+        settings.allowlist,
+      );
     });
-  const gates = fast || unsafe ? [] : await execute(settings, changed);
-  const missing =
-    changed &&
-    !fast &&
-    !unsafe &&
-    !gates.some(
-      (g) => g.name.includes("test") || g.error?.startsWith("INFRA:"),
+    if (hook)
+      findings.push({
+        file: ".git/hooks/pre-commit",
+        line: 1,
+        rule: "VERDICTGATE_TAMPERED",
+        severity: registry.VERDICTGATE_TAMPERED.severity,
+      });
+    const gates =
+      fast || unsafe
+        ? []
+        : await execute(settings, changed, flags.has("--strict"));
+    const missing =
+      changed &&
+      !fast &&
+      !unsafe &&
+      !gates.some(
+        (g) => g.name.includes("test") || g.error?.startsWith("INFRA:"),
+      );
+    const note =
+      [
+        unsafe
+          ? "Changed config ignored. Execution skipped."
+          : fast
+            ? "Static scan only"
+            : missing
+              ? "No test command detected"
+              : null,
+        skipped.length
+          ? "Skipped oversized/binary or scan limit (" +
+            skipped.length +
+            "): " +
+            skipped[0]
+          : null,
+      ]
+        .filter(Boolean)
+        .join(". ") || undefined;
+    return {
+      configSource,
+      data: receipt(
+        mode,
+        findings,
+        gates,
+        flags.has("--strict"),
+        note,
+        Number(missing) + skipped.length,
+      ),
+    };
+  });
+  const { data, configSource } = result;
+  const path = options.get("--report-full");
+  if (path) {
+    const names = data.gates.map((g) => g.name);
+    const notEvaluated = ["lint", "typecheck", "test"].filter(
+      (name) => !names.some((n) => n.includes(name)),
     );
-  const note =
-    [
-      unsafe
-        ? "Changed config ignored. Execution skipped."
-        : fast
-          ? "Static scan only"
-          : missing
-            ? "No test command detected"
-            : null,
-      skipped.length
-        ? "Skipped oversized/binary or scan limit (" +
-          skipped.length +
-          "): " +
-          skipped[0]
-        : null,
-    ]
-      .filter(Boolean)
-      .join(". ") || undefined;
-  report(
-    receipt(
-      mode,
-      findings,
-      gates,
-      flags.has("--strict"),
-      note,
-      Number(missing) + skipped.length,
-    ),
-  );
+    const audit = {
+      ...data,
+      verdictgateVersion: __VERSION__,
+      os: { platform: process.platform, arch: process.arch },
+      runtime: process.version,
+      strict: flags.has("--strict"),
+      scope: scopeName,
+      configSource,
+      baseSha: range.baseSha ?? null,
+      headSha: range.headSha ?? null,
+      treeSha: range.treeSha ?? null,
+      diffSha256,
+      coverage: {
+        evaluated: ["scanner", ...names],
+        notEvaluated,
+        skipped,
+        semanticCorrectness: "not_evaluated",
+      },
+      gates: data.gates.map((g) => ({
+        testsRan: null,
+        testsPassed: null,
+        testsFailed: null,
+        testsSkipped: null,
+        expectedFailures: null,
+        failedTestIds: [],
+        errorTestIds: [],
+        ...g,
+        error: g.error ?? null,
+      })),
+    };
+    writeFileSync(path, JSON.stringify(audit, null, 2) + "\n", {
+      flag: "wx",
+      mode: 0o600,
+    });
+  }
+  report(data, scopeName, range.treeSha);
 }
 main().catch((e) =>
   report(receipt(mode, [], [], false, String(e.message), 0, true)),

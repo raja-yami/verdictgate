@@ -1,6 +1,7 @@
 export function lexer(py: boolean) {
   let close = "";
   return (text: string) => {
+    const literals: string[] = [];
     let code = "",
       comment = "",
       i = 0;
@@ -30,14 +31,16 @@ export function lexer(py: boolean) {
           i += 2;
           continue;
         }
+        const start = i - 1;
         code += '""';
         while (i < text.length) {
           const ch = text[i++];
           if (ch === "\\") i++;
           else if (ch === q) break;
         }
+        literals.push(text.slice(start,i));
       } else code += q;
     }
-    return { code, comment };
+    return { code, comment, literals };
   };
 }

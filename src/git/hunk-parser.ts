@@ -11,6 +11,7 @@ export function parse(diff: string): Line[] {
     to = "",
     old = 0,
     next = 0,
+    group = 0,
     hunk = false;
   for (const row of diff.split(/\r?\n/)) {
     if (row.startsWith("diff --git ")) {
@@ -23,6 +24,7 @@ export function parse(diff: string): Line[] {
     if (m) {
       old = +m[1];
       next = +m[2];
+      group++;
       hunk = true;
       continue;
     }
@@ -36,6 +38,7 @@ export function parse(diff: string): Line[] {
       lines.push({
         file: added ? to : from,
         line: added ? next++ : old++,
+        ...(group > 1 ? { pair: String(group) } : {}),
         added,
         text: row.slice(1),
       });

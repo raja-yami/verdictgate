@@ -32,7 +32,7 @@ export function json(input: Receipt) {
     seen.add(key);
     list.push(item);
     out.omitted--;
-    if (bytes(out) > 768) {
+    if (bytes(out) > 767) {
       list.pop();
       out.omitted++;
     }
@@ -40,7 +40,15 @@ export function json(input: Receipt) {
   function gates(bad: boolean) {
     for (const g of r.gates.filter((g) => failed(g) === bad)) {
       add(out.gates, {
-        ...g,
+        exit: g.exit,
+        durationMs: g.durationMs,
+        testsRan: g.testsRan,
+        testsPassed: g.testsPassed,
+        testsFailed: g.testsFailed,
+        testsSkipped: g.testsSkipped,
+        expectedFailures: g.expectedFailures,
+        failedTestIds: g.failedTestIds?.slice(0, 2).map((id) => clip(id, 48)),
+        errorTestIds: g.errorTestIds?.slice(0, 2).map((id) => clip(id, 48)),
         name: clip(g.name, 36),
         error: g.error ? clip(g.error, compact ? 24 : 100) : undefined,
         summary: g.summary ? clip(g.summary, 48) : undefined,

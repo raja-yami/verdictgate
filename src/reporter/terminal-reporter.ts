@@ -1,7 +1,11 @@
 import type { Receipt } from "../types";
 import { ordered, failed } from "./receipt";
 import { registry } from "../scanner/registry";
-export function terminal(input: Receipt) {
+export function terminal(
+  input: Receipt,
+  scope = "working-tree",
+  tree?: string,
+) {
   const r = ordered(input),
     s = r.summary;
   const gates = r.gates.map(
@@ -12,6 +16,7 @@ export function terminal(input: Receipt) {
       " " +
       g.durationMs +
       "ms " +
+      (g.testsRan !== undefined ? g.testsRan + " tests " : "") +
       (g.error || g.summary || ""),
   );
   const rows = [
@@ -32,6 +37,12 @@ export function terminal(input: Receipt) {
   ];
   return [
     r.status + " (" + r.mode + ")",
+    ...(r.status === "PASS"
+      ? [
+          "Scope: " + scope + (tree ? " tree=" + tree : ""),
+          "Not evaluated: semantic correctness",
+        ]
+      : []),
     r.note,
     ...gates.slice(0, r.gates.filter(failed).length),
     ...rows,

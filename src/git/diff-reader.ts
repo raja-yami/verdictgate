@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { parse } from "./hunk-parser";
@@ -14,7 +15,7 @@ export function git(...args: string[]) {
   });
 }
 const max = 1024 * 1024;
-function read(path: string, rev: "HEAD" | "" | null) {
+function read(path: string, rev: string | null) {
   if (rev === null) {
     const stat = lstatSync(path);
     if (!stat.isFile()) return undefined;
@@ -49,7 +50,16 @@ function annotate(rows: Line[], body: string, file: string, added: boolean) {
   }
   return unchanged;
 }
-export function changes(snippet: string) {
+export function changes(snippet: string, range?: import("./scope").Scope) {
+  const revisions = (stage: boolean) =>
+    range?.start
+      ? [range.start, range.headSha!]
+      : range?.treeSha && range.headSha
+        ? [range.headSha, range.treeSha]
+        : stage
+          ? ["--cached"]
+          : [];
+  const hash = createHash("sha256");
   const sets: Line[][] = [],
     skipped: string[] = [];
   let changed = false,
@@ -73,8 +83,20 @@ export function changes(snippet: string) {
     )
       return;
     changed ||= source.test(old) || source.test(file);
-    const before = kind === "A" ? "" : read(old, stage ? "HEAD" : "");
-    const after = kind === "D" ? "" : read(file, stage ? "" : null);
+    const before =
+      kind === "A"
+        ? ""
+        : read(old, range?.start ?? (stage ? (range?.headSha ?? "HEAD") : ""));
+    const after =
+      kind === "D"
+        ? ""
+        : read(
+            file,
+            range?.start
+              ? range.headSha!
+              : (range?.treeSha ?? (stage ? "" : null)),
+          );
+    hash.update(JSON.stringify([stage, old, file, kind, before, after]));
     const synthetic = (path: string, added: boolean): Line => ({
       file: path,
       added,
@@ -128,7 +150,7 @@ export function changes(snippet: string) {
           git(
             "--literal-pathspecs",
             "diff",
-            ...(stage ? ["--cached"] : []),
+            ...revisions(stage),
             "-M",
             "-U0",
             "--no-color",
@@ -166,15 +188,16 @@ export function changes(snippet: string) {
     }
     sets.push(rows);
   }
-  for (const stage of [true, false]) {
+  const scoped = range?.start || range?.treeSha;
+  for (const stage of scoped ? [true] : [true, false]) {
     const paths = git(
       "diff",
-      ...(stage ? ["--cached"] : []),
+      ...revisions(stage),
       "-M",
       "--name-status",
       "-z",
     ).split("\0");
-    for (let i = 0; paths[i];) {
+    for (let i = 0; paths[i]; ) {
       const kind = paths[i++][0],
         old = paths[i++],
         file = kind === "R" ? paths[i++] : old;
@@ -182,12 +205,13 @@ export function changes(snippet: string) {
       inspect(old, file, kind, stage);
     }
   }
-  for (const file of git(
-    "ls-files",
-    "--others",
-    "--exclude-standard",
-    "-z",
-  ).split("\0"))
-    if (file) inspect(file, file, "A", false, true);
-  return { sets, skipped, changed };
+  if (!scoped)
+    for (const file of git(
+      "ls-files",
+      "--others",
+      "--exclude-standard",
+      "-z",
+    ).split("\0"))
+      if (file) inspect(file, file, "A", false, true);
+  return { sets, skipped, changed, diffSha256: hash.digest("hex") };
 }

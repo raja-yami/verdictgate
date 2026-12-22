@@ -1,8 +1,22 @@
+import { basename } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import type { Config } from "./types";
-export function config(): Config {
-  const path = ".verdictgate.json";
-  const data = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+export function config(external?: string): Config {
+  const path = external ?? ".verdictgate.json";
+  let data;
+  try {
+    data =
+      external !== undefined || existsSync(path)
+        ? JSON.parse(readFileSync(path, "utf8"))
+        : {};
+  } catch (e) {
+    throw Error(
+      "Cannot read config " +
+        basename(path) +
+        ": " +
+        (e instanceof SyntaxError ? "invalid JSON" : String(e)),
+    );
+  }
   const result = {
     allowlist: ["tests/fixtures/**"],
     timeoutMs: 60000,
@@ -25,6 +39,6 @@ export function config(): Config {
     ("testCommand" in result &&
       (typeof result.testCommand !== "string" || !result.testCommand.trim()))
   )
-    throw Error("Invalid .verdictgate.json");
+    throw Error("Invalid " + path);
   return result;
 }

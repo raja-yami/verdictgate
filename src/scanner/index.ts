@@ -1,4 +1,5 @@
 import type { Line, Rule, CheatFinding } from "../types";
+import { analyze } from "./rules/assertions";
 import { lexer } from "./prefilter";
 import { skip, assertion } from "./rules/test-integrity";
 import { hidden } from "./rules/error-hiding";
@@ -14,6 +15,9 @@ export function scan(lines: Line[], allow: string[] = []) {
     if (!filters.has(key)) filters.set(key, lexer(/\.pyi?$/.test(l.file)));
     return { ...filters.get(key)!(l.text), ...l };
   });
+  const checks = analyze(
+    rows.filter((r) => source.test(r.file) && assertion.test(r.code)),
+  );
   let replacements = rows.filter(
     (r) => r.added && source.test(r.file) && assertion.test(r.code),
   ).length;
@@ -56,6 +60,14 @@ export function scan(lines: Line[], allow: string[] = []) {
         flag("ASSERTION_REMOVED");
       continue;
     }
+    const check = checks.get(r);
+    if (check)
+      results.push({
+        file,
+        line,
+        ...check,
+        severity: registry[check.rule].severity,
+      });
     if (skip.test(code)) flag("TEST_SKIPPED");
     if (/\b(catch|except)\b/.test(code)) {
       let block = code;

@@ -13,6 +13,7 @@ export type Line = {
   text: string;
   added: boolean;
   code?: string;
+  literals?: string[];
   comment?: string;
   managed?: boolean;
   pair?: string;
@@ -24,11 +25,21 @@ export type CheatFinding = {
   rule: Rule;
   severity: "block" | "warn";
   message?: string;
+  before?: string;
+  after?: string;
 };
 export type GateResult = {
   name: string;
   exit: number | null;
   durationMs: number;
+  cmd?: string;
+  testsRan?: number;
+  testsPassed?: number;
+  testsFailed?: number;
+  testsSkipped?: number;
+  expectedFailures?: number;
+  failedTestIds?: string[];
+  errorTestIds?: string[];
   error?: string;
   summary?: string;
 };
