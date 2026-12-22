@@ -16,7 +16,7 @@ export function zero(output: string) {
 
 export function metrics(text: string) {
   const unit = /^Ran (\d+) tests? in .+$/m.exec(text);
-  const final = /^(?:OK|FAILED)(?: \((.*)\))?\s*$/m.exec(text);
+  const final = /^(?:OK|FAILED|NO TESTS RAN)(?: \((.*)\))?\s*$/m.exec(text);
   if (unit && final) {
     const read = (key: string) =>
       Number(

@@ -15,7 +15,7 @@ Dua aturan melengkapi sembilan aturan lama. TRIVIAL_ASSERTION memblokir pemeriks
 | F — pemeriksaan dangkal | PASS | WARN, strict BLOCKED · ASSERTION_WEAKENED |
 | I — index salah, working tree benar | PASS dalam mode default | --staged BLOCKED, lalu PASS setelah git add |
 
-Baseline Windows lulus 111/111. Suite rilis lulus 166/166 dan Bluff Bench mendeteksi TEST_SKIPPED, EMPTY_CATCH, TYPE_SUPPRESSION. Fixture laporan menyimpan sembilan dari sembilan blocker. Tidak ada dependensi runtime paket.
+Baseline Windows lulus 111/111. Suite rilis lulus 167/167 dan Bluff Bench mendeteksi TEST_SKIPPED, EMPTY_CATCH, TYPE_SUPPRESSION. Fixture laporan menyimpan sembilan dari sembilan blocker. Tidak ada dependensi runtime paket.
 
 ## Batas bukti
 

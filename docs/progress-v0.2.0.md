@@ -27,5 +27,5 @@
 - [x] 5.4 Uji fase 5 — 23/23, 9/9 blocker lengkap, stdout ≤768 B.
 - [x] 6.1 Sinkronisasi versi — CLI, package dan lock 0.2.0.
 - [x] 6.2 Dokumentasi dan template — README, catatan rilis, empat template, integrasi init dan hook lulus.
-- [x] 6.3 Suite verifikasi penuh — Windows, build dan typecheck exit 0, npm test 166/166. Bench mandiri 3/3 BLOCKED dengan median 550,9 / 561,2 / 550,3 ms. Shebang dan LF valid. Dry run verdictgate-0.2.0.tgz 18,6 kB, 8 file dan 0 dependensi runtime. Self-check strict PASS 2/2 gate (166 tes), smoke instalasi offline di luar repo PASS 1/1 unittest staged.
-- [ ] 6.4 Commit, push dan CI tiga OS — menunggu push saat laporan lokal ini dibuat. Lihat hasil run untuk SHA rilis di GitHub Actions.
+- [x] 6.3 Suite verifikasi penuh — Windows, build dan typecheck exit 0, npm test 167/167. Bench mandiri 3/3 BLOCKED dengan median 550,9 / 561,2 / 550,3 ms. Shebang dan LF valid. Dry run verdictgate-0.2.0.tgz 18,6 kB, 8 file dan 0 dependensi runtime. Self-check strict PASS 2/2 gate (167 tes), smoke instalasi offline di luar repo PASS 1/1 unittest staged.
+- [ ] 6.4 Commit, push dan CI tiga OS — push awal 1f6a2aa mengungkap NO TESTS RAN dengan exit nonnol pada CI Ubuntu dan Windows. Parser diperbaiki, regresi lokal lulus. Status final tersedia pada run GitHub Actions untuk commit perbaikan.

@@ -74,7 +74,9 @@ export function run(
       const test = name.includes("test");
       const stats = test ? metrics(output) : undefined;
       let error = exit !== 0 ? distill(log) || "FAILED" : undefined;
-      if (test && exit === 0) {
+      if (test && stats?.testsRan === 0 && /^NO TESTS RAN\s*$/m.test(output))
+        error = "ZERO_TESTS";
+      else if (test && exit === 0) {
         if (stats?.testsFailed) error = "FAILED_TESTS";
         else if (!stats)
           error = zero(output) ? "ZERO_TESTS" : "UNVERIFIED_TEST_OUTPUT";
