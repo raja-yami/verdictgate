@@ -17,6 +17,7 @@ export type Line = {
   comment?: string;
   managed?: boolean;
   pair?: string;
+  removedCase?: boolean;
   weakened?: boolean;
 };
 export type CheatFinding = {
@@ -28,11 +29,16 @@ export type CheatFinding = {
   before?: string;
   after?: string;
 };
+export type Category = "typecheck" | "lint" | "test" | "custom";
 export type GateResult = {
+  category?: Category;
+  directories?: string[];
   name: string;
   exit: number | null;
   durationMs: number;
   cmd?: string;
+  suitesDetected?: number;
+  metricStatus?: "complete" | "partial" | "unknown";
   testsRan?: number;
   testsPassed?: number;
   testsFailed?: number;
@@ -45,6 +51,8 @@ export type GateResult = {
 };
 export type Receipt = {
   schemaVersion: 1;
+  scope?: "worktree" | "staged" | "base";
+  head?: string;
   status: Verdict;
   mode: "full" | "fast" | "no-exec";
   summary: {

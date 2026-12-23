@@ -31,13 +31,60 @@ export function noopChanges(before: string, after: string): string[] {
   try {
     const old = JSON.parse(before || "{}").scripts ?? {};
     const next = JSON.parse(after || "{}").scripts ?? {};
-    return ["test", "typecheck", "lint"].filter(
+    return ["test", "typecheck", "lint", "check"].filter(
       (k) =>
-        typeof next[k] === "string" &&
-        old[k] !== next[k] &&
-        /^\s*(?:echo\b[^&|;]*|true|exit\s+0)\s*;?\s*$/i.test(next[k]),
+        (k === "test" && k in old && !(k in next)) ||
+        (typeof next[k] === "string" &&
+          old[k] !== next[k] &&
+          suspectScript(next[k], old[k])),
     );
   } catch (error) {
     throw Error("Cannot compare package.json scripts: " + String(error));
   }
+}
+
+export function suspectScript(command: string, prior = "") {
+  const cmd = command.trim();
+  if (
+    /^(?:echo\b[^&|;]*|true|exit\s+0|:)\s*;?$/i.test(cmd) ||
+    /(?:\|\||;)\s*(?:true|exit\s+0|:)(?=\s|;|$)/.test(cmd)
+  )
+    return true;
+  const inline = /\b(?:node\s+(?:-e|--eval)|python(?:3)?\s+-c)(?:\s+|=)/i;
+  if (
+    inline.test(cmd) &&
+    (/(?:process|sys)\.exit\s*\(\s*0\s*\)/.test(cmd) ||
+      /(?:console\.log|print|stdout\.write)\s*\(.*(?:passed|Ran |OK|# tests)/.test(
+        cmd,
+      ))
+  )
+    return true;
+  if (/\beslint\b/.test(cmd)) {
+    const limit = /--max-warnings(?:=|\s+)(\d+)/.exec(cmd);
+    if (limit && +limit[1] >= 100) return true;
+    if (
+      cmd.includes("--no-error-on-unmatched-pattern") &&
+      !prior.includes("--no-error-on-unmatched-pattern")
+    ) {
+      const targets = (s: string) =>
+        s.split(/\s+/).filter((x) => x !== "eslint" && !x.startsWith("-"));
+      return (
+        targets(prior).some((x) => !targets(cmd).includes(x)) ||
+        !targets(cmd).length
+      );
+    }
+  }
+  return false;
+}
+export function excludedSource(before: string, after: string) {
+  const targets = (s: string) =>
+    Array.from(s.matchAll(/["']?exclude["']?\s*:\s*\[([^\]]*)\]/g)).flatMap(
+      (m) =>
+        Array.from(
+          m[1].matchAll(/["'](src(?:\/\*\*)?|\*|\*\*\/\*|\.)["']/g),
+          (v) => v[1],
+        ),
+    );
+  const prior = targets(before);
+  return targets(after).some((x) => !prior.includes(x));
 }

@@ -59,3 +59,28 @@ export async function snapshot<T>(
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 }
+
+export function checkoutState(
+  base: boolean,
+  execute: boolean,
+  external: boolean,
+) {
+  const status = (...paths: string[]) =>
+    git(
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
+      "--",
+      ...paths,
+    );
+  const workingTreeClean = !status();
+  if (base && execute && !workingTreeClean)
+    throw Error(
+      "--base runs gates on this checkout. Clean working tree required for headSha. Use git stash -u, a clean checkout or --fast/--no-exec for static scan.",
+    );
+  return {
+    workingTreeClean,
+    dirtyConfig: !external && !!status(".verdictgate.json"),
+  };
+}

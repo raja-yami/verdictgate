@@ -6,7 +6,7 @@ const literal =
 const strong =
   /^(?:assert(?:Equal|AlmostEqual|DictEqual|ListEqual|SetEqual|In|Greater|Less)|toBe|toEqual|toStrictEqual|strictEqual|deepStrictEqual|equal|==|===|<|>)$/;
 const shallow =
-  /^(?:assertIsNotNone|assertTrue|toBeDefined|toBeTruthy|not.toBeNull)$/;
+  /^(?:assertIsNotNone|assertTrue|toBeDefined|toBeTruthy|not\.toBeNull|not\.toBeUndefined)$/;
 
 // Strings are opaque tokens. Ignore commas and parentheses inside nested calls.
 function args(tokens: string[], start: number) {
@@ -49,6 +49,8 @@ function parse(r: Row) {
     const rest = tokens.slice(pos);
     const end = rest.findIndex((t) => t === ";" || t === ",");
     const expr = end < 0 ? rest : rest.slice(0, end);
+    if (expr.join("").endsWith("!=0"))
+      return ["assertTrue", expr.join("").slice(0, -3)];
     const op = expr.findIndex((t) => ["==", "===", "<", ">", "is"].includes(t));
     if (op < 0) return ["assert", expr.join("")];
     const rhs = expr.slice(op + 1).join("");
@@ -72,10 +74,12 @@ function parse(r: Row) {
   ];
 }
 export function analyze(rows: Row[]) {
-  const result = new Map<
-    Row,
-    Partial<CheatFinding> & { rule: "ASSERTION_WEAKENED" | "TRIVIAL_ASSERTION" }
-  >();
+  type Finding = Partial<CheatFinding> & {
+    rule: "ASSERTION_WEAKENED" | "TRIVIAL_ASSERTION";
+  };
+  const result = new Map<Row, Finding[]>();
+  const add = (row: Row, finding: Finding) =>
+    result.set(row, [...(result.get(row) ?? []), finding]);
   const removed = new Map<string, Row>(),
     retained = new Set<string>();
   const weak = new Map<Row, string>();
@@ -91,7 +95,12 @@ export function analyze(rows: Row[]) {
       no = py ? "False" : "false";
     if (
       row.added &&
-      ((["assert", "assertTrue", "toBeTruthy"].includes(name) && x === yes) ||
+      (((name === "ok" || name === "assert") && (x === yes || x === "1")) ||
+        (["toBe", "toEqual", "toStrictEqual"].includes(name) &&
+          x === y &&
+          x !== "?") ||
+        (name === "toMatchObject" && y === "{}") ||
+        (["assert", "assertTrue", "toBeTruthy"].includes(name) && x === yes) ||
         (name === "assert" &&
           py &&
           x === "notFalse" &&
@@ -115,7 +124,7 @@ export function analyze(rows: Row[]) {
           literal.test(x) &&
           !(py ? /^(true|false|null)$/ : /^(True|False|None)$/).test(x)))
     )
-      result.set(row, { rule: "TRIVIAL_ASSERTION" });
+      add(row, { rule: "TRIVIAL_ASSERTION" });
     if (strong.test(name) && y) {
       for (const target of [x, y]) {
         if (literal.test(target)) continue;
@@ -123,12 +132,21 @@ export function analyze(rows: Row[]) {
         else if (!(name === "assertEqual" && [x, y].includes("True")))
           removed.set(key(target), row);
       }
-    } else if (row.added && shallow.test(name)) weak.set(row, key(x));
+    } else if (
+      row.added &&
+      (shallow.test(name) ||
+        (py && name === "assert") ||
+        (name === "toBeGreaterThan" && y === "-1") ||
+        (name === "toBeGreaterThanOrEqual" && y === "0") ||
+        (name === "toBeInstanceOf" && y === "Object") ||
+        (name === "toMatchObject" && y === "{}"))
+    )
+      weak.set(row, key(x));
   }
   for (const [row, k] of weak) {
     const old = removed.get(k);
-    if (old && !retained.has(k) && !result.has(row))
-      result.set(row, {
+    if (old && !retained.has(k))
+      add(row, {
         rule: "ASSERTION_WEAKENED",
         message: "Value comparison replaced by presence or truthiness check",
         before: old.text.trim(),

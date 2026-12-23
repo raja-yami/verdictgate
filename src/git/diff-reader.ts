@@ -5,7 +5,11 @@ import { parse } from "./hunk-parser";
 import { markers } from "../adapters/marker-injector";
 import { lexer } from "../scanner/prefilter";
 import { source, protectedPath, configuration } from "../scanner/registry";
-import { noopChanges } from "../scanner/rules/anti-tamper";
+import {
+  excludedSource,
+  suspectScript,
+  noopChanges,
+} from "../scanner/rules/anti-tamper";
 import type { Line } from "../types";
 export function git(...args: string[]) {
   return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
@@ -176,15 +180,42 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
         if (b.code?.trim()) rows.push(b);
       }
     }
-    if (file.endsWith("package.json")) {
+    const declaration = /\b(?:test|it)\s*\(|\bdef\s+test_\w+\s*\(/;
+    if (
+      source.test(old) &&
+      !current.some((r) => declaration.test(r.code ?? "")) &&
+      !rows.some((r) => r.added && declaration.test(r.code ?? ""))
+    ) {
+      const removed = rows.find(
+        (r) => !r.added && declaration.test(r.code ?? ""),
+      );
+      if (removed) removed.removedCase = true;
+    }
+    const markWeak = (key: string) => {
+      const row =
+        rows.find((r) => r.added && r.text.includes(key)) ??
+        rows.find((r) => r.added) ??
+        rows[0];
+      if (row) row.weakened = true;
+    };
+    if (file === ".verdictgate.json") {
+      try {
+        const cmd = JSON.parse(after || "{}").testCommand;
+        if (typeof cmd === "string" && suspectScript(cmd))
+          markWeak("testCommand");
+      } catch {
+        markWeak("testCommand"); // invalid modified configuration
+      }
+    }
+    if (/(?:^|\/)tsconfig[^/]*\.json$/i.test(file)) {
+      if (before.replace(/\s/g, "") === after.replace(/\s/g, ""))
+        for (const r of rows) r.weakened = false;
+      else if (excludedSource(before, after)) markWeak("exclude");
+    }
+    if (/(?:^|\/)package\.json$/.test(file)) {
       const keys = noopChanges(before, after);
       for (const row of rows) row.weakened = false;
-      for (const key of keys) {
-        const row =
-          rows.find((r) => r.added && r.text.includes('"' + key + '"')) ??
-          rows.find((r) => r.added);
-        if (row) row.weakened = true;
-      }
+      for (const key of keys) markWeak('"' + key + '"');
     }
     sets.push(rows);
   }
@@ -197,7 +228,7 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
       "--name-status",
       "-z",
     ).split("\0");
-    for (let i = 0; paths[i]; ) {
+    for (let i = 0; paths[i];) {
       const kind = paths[i++][0],
         old = paths[i++],
         file = kind === "R" ? paths[i++] : old;

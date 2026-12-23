@@ -1,32 +1,36 @@
 import { spawn, spawnSync } from "node:child_process";
-import { stripVTControlCharacters } from "node:util";
+import { capture } from "./log";
 import { failureIds, distill } from "../reporter/distiller";
 import { metrics, zero } from "./zero-test-guard";
 import type { GateResult } from "../types";
+import { categoryOf, type Step } from "./stack-detector";
 export function run(
   name: string,
   cmd: string,
   timeout: number,
   _changed: boolean,
   strict = false,
+  category = categoryOf(name),
+  native?: Step["native"],
 ): Promise<GateResult> {
   const start = Date.now();
   return new Promise((resolve, reject) => {
     const win = process.platform === "win32";
-    const child = spawn(cmd, {
-      shell: true,
+    const child = spawn(native?.program ?? cmd, native?.args ?? [], {
+      shell: !native,
       detached: !win,
       windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, CI: "true", NO_COLOR: "1" },
     });
-    let log = "",
-      timed = false;
-    function record(chunk: string) {
-      log = (log + chunk).slice(-65536);
-    }
-    child.stdout.setEncoding("utf8").on("data", record);
-    child.stderr.setEncoding("utf8").on("data", record);
+    child.stdin.on("error", (err) => {
+      if ((err as NodeJS.ErrnoException).code !== "EPIPE") reject(err);
+    });
+    child.stdin.end(native?.input);
+    let timed = false;
+    const outputLog = capture();
+    child.stdout.setEncoding("utf8").on("data", (v) => outputLog.record(0, v));
+    child.stderr.setEncoding("utf8").on("data", (v) => outputLog.record(1, v));
     const timer = setTimeout(() => {
       timed = true;
       if (child.pid) {
@@ -45,6 +49,7 @@ export function run(
       child.stderr.destroy();
       resolve({
         name,
+        category,
         durationMs: Date.now() - start,
         exit: null,
         error: "TIMEOUT",
@@ -57,6 +62,7 @@ export function run(
     child.on("close", (exit) => {
       clearTimeout(timer);
       if (timed) return;
+      const { log, evidence: output, overflow } = outputLog.finish();
       if (
         exit === 127 ||
         exit === 9009 ||
@@ -64,22 +70,26 @@ export function run(
       ) {
         resolve({
           name,
+          category,
           exit,
           durationMs: Date.now() - start,
           error: "INFRA: " + cmd + " unavailable " + distill(log),
         });
         return;
       }
-      const output = stripVTControlCharacters(log);
-      const test = name.includes("test");
+
+      const test = category === "test";
       const stats = test ? metrics(output) : undefined;
-      let error = exit !== 0 ? distill(log) || "FAILED" : undefined;
-      if (test && stats?.testsRan === 0 && /^NO TESTS RAN\s*$/m.test(output))
-        error = "ZERO_TESTS";
+      let error =
+        exit !== 0 ? distill(output + "\n" + log) || "FAILED" : undefined;
+      if (test && stats?.emptySuite && !stats.testsFailed) error = "ZERO_TESTS";
       else if (test && exit === 0) {
-        if (stats?.testsFailed) error = "FAILED_TESTS";
+        if (overflow) error = "PARTIAL_TEST_OUTPUT";
+        else if (stats?.testsFailed) error = "FAILED_TESTS";
         else if (!stats)
-          error = zero(output) ? "ZERO_TESTS" : "UNVERIFIED_TEST_OUTPUT";
+          error = zero(log) ? "ZERO_TESTS" : "UNVERIFIED_TEST_OUTPUT";
+        else if (stats.metricStatus === "partial")
+          error = "PARTIAL_TEST_OUTPUT";
         else if (!stats.testsRan) error = "ZERO_TESTS";
         else if (strict && (stats.testsSkipped || stats.expectedFailures))
           error = "SKIPPED_OR_EXPECTED_FAILURES";
@@ -87,11 +97,20 @@ export function run(
       }
       resolve({
         name,
+        category,
         durationMs: Date.now() - start,
         exit,
         error,
         ...stats,
-        ...(test && exit !== 0 ? failureIds(output) : {}),
+        ...(test
+          ? {
+              suitesDetected: stats?.suitesDetected ?? 0,
+              metricStatus: overflow
+                ? ("partial" as const)
+                : (stats?.metricStatus ?? ("unknown" as const)),
+            }
+          : {}),
+        ...(test && exit !== 0 ? failureIds(output + "\n" + log) : {}),
       });
     });
   });

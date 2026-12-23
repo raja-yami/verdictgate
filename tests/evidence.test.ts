@@ -32,7 +32,7 @@ test("native unittest", () => {
   const prior = process.cwd();
   try {
     process.chdir(r.cwd);
-    expect(detect()).toEqual([{ name: "pytest", cmd: "pytest -q" }]);
+    expect(detect()).toEqual([{ name: "pytest", category:"test", cmd: "pytest -q" }]);
   } finally {
     process.chdir(prior);
   }

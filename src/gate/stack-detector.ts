@@ -1,8 +1,52 @@
 import { spawnSync } from "node:child_process";
-import { join, basename } from "node:path";
+import { join, basename, dirname, relative } from "node:path";
 import { existsSync as has, readFileSync, readdirSync } from "node:fs";
+import type { Category } from "../types";
+export function categoryOf(name: string): Category {
+  if (["typecheck", "tsc", "mypy", "pyright"].includes(name))
+    return "typecheck";
+  if (["lint", "eslint", "biome", "ruff", "flake8"].includes(name))
+    return "lint";
+  if (
+    [
+      "test",
+      "unittest",
+      "pytest",
+      "vitest",
+      "jest",
+      "mocha",
+      "node --test",
+    ].includes(name)
+  )
+    return "test";
+  return "custom";
+}
+const ignore = new Set(
+  ".git node_modules .venv venv env __pycache__ .mypy_cache .pytest_cache .ruff_cache dist build .tox".split(
+    " ",
+  ),
+);
+function pythonFiles(dir = ".", files: string[] = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const file = join(dir, entry.name);
+    if (entry.isDirectory() && !ignore.has(entry.name))
+      pythonFiles(file, files);
+    else if (
+      entry.isFile() &&
+      /^(?:conftest|test_.*|.*_test)\.py$/.test(entry.name)
+    )
+      files.push(file);
+  }
+  return files.sort();
+}
+export type Step = {
+  name: string;
+  cmd: string;
+  directories?: string[];
+  native?: { program: string; args: string[]; input: string };
+};
 export function detect(custom?: string) {
-  const steps: { name: string; cmd: string }[] = [];
+  const steps: Step[] = [];
   if (has("package.json")) {
     const { scripts = {}, packageManager = "" } = JSON.parse(
       readFileSync("package.json", "utf8"),
@@ -23,13 +67,7 @@ export function detect(custom?: string) {
   const py = has("pyproject.toml")
     ? readFileSync("pyproject.toml", "utf8")
     : "";
-  const testFile = (name: string) =>
-    /^(?:conftest|test_.*|.*_test)\.py$/.test(name);
-  const files = readdirSync(".").filter(testFile);
-  if (has("tests"))
-    for (const file of readdirSync("tests", { recursive: true }))
-      if (testFile(basename(String(file))))
-        files.push(join("tests", String(file)));
+  const files = pythonFiles();
   let unit = false,
     imported = false;
   for (const file of files) {
@@ -61,12 +99,40 @@ export function detect(custom?: string) {
       (p) => spawnSync(p, ["--version"], { windowsHide: true }).status === 0,
     );
     if (!python) throw Error("Python interpreter unavailable");
-    const nested = files.every((f) => f.startsWith("tests")) && has("tests");
-    steps.push({
-      name: "unittest",
-      cmd: python + " -m unittest discover" + (nested ? " -s tests" : ""),
-    });
+    // Isolate non-package roots to allow equal test module names.
+    const groups = new Map<string, string[]>();
+    for (const file of files) {
+      let dir = dirname(file);
+      while (dir !== "." && has(join(dir, "__init__.py"))) dir = dirname(dir);
+      if (!groups.has(dir)) groups.set(dir, []);
+      groups.get(dir)!.push(file);
+    }
+    for (const [dir, targets] of groups) {
+      const modules = targets.map((f) =>
+        relative(dir, f).replace(/\.py$/, "").replace(/[\\/]/g, "."),
+      );
+      const driver = [
+        "import json,sys,unittest",
+        "root, names = json.load(sys.stdin)",
+        "sys.path.insert(0,root)",
+        "suite=unittest.defaultTestLoader.loadTestsFromNames(names)",
+        "result=unittest.TextTestRunner().run(suite)",
+        "sys.exit(0 if result.wasSuccessful() else 1)",
+      ].join("\n");
+      steps.push({
+        name: "unittest",
+        cmd: python + " -c <unittest loader>",
+        directories: [
+          ...new Set(targets.map((f) => dirname(f).replaceAll("\\", "/"))),
+        ],
+        native: {
+          program: python,
+          args: ["-c", driver],
+          input: JSON.stringify([dir, modules]),
+        },
+      });
+    }
   }
   if (custom) steps.push({ name: "test", cmd: custom });
-  return steps;
+  return steps.map((step) => ({ ...step, category: categoryOf(step.name) }));
 }

@@ -15,10 +15,31 @@ export function scan(lines: Line[], allow: string[] = []) {
     if (!filters.has(key)) filters.set(key, lexer(/\.pyi?$/.test(l.file)));
     return { ...filters.get(key)!(l.text), ...l };
   });
+  // Strings were replaced by the lexer, so only code semicolons split statements.
+  const statements = rows.flatMap((r) => {
+    if (
+      !source.test(r.file) ||
+      !r.code.includes(";") ||
+      !assertion.test(r.code)
+    )
+      return [r];
+    let offset = 0;
+    return r.code.split(";").map((code, index) => {
+      const start = offset;
+      offset += (code.match(/""/g) ?? []).length;
+      return {
+        ...r,
+        code,
+        comment: index ? "" : r.comment,
+        removedCase: !index && r.removedCase,
+        literals: r.literals.slice(start, offset),
+      };
+    });
+  });
   const checks = analyze(
-    rows.filter((r) => source.test(r.file) && assertion.test(r.code)),
+    statements.filter((r) => source.test(r.file) && assertion.test(r.code)),
   );
-  let replacements = rows.filter(
+  let replacements = statements.filter(
     (r) => r.added && source.test(r.file) && assertion.test(r.code),
   ).length;
   const configs = rows.filter((r) => configuration.test(r.file));
@@ -30,7 +51,7 @@ export function scan(lines: Line[], allow: string[] = []) {
     .filter((r) => !r.added)
     .map((r) => r.text)
     .join("");
-  for (const [i, r] of rows.entries()) {
+  for (const [i, r] of statements.entries()) {
     const { file, line, added, text, code, comment } = r;
     const flag = (rule: Rule) => {
       const def = registry[rule];
@@ -44,6 +65,7 @@ export function scan(lines: Line[], allow: string[] = []) {
         /<!-- verdictgate:(start|end) -->/.test(text))
     ) {
       flag("VERDICTGATE_TAMPERED");
+      if (r.weakened) flag("CONFIG_WEAKENED");
       continue;
     }
     if (
@@ -56,23 +78,37 @@ export function scan(lines: Line[], allow: string[] = []) {
       flag("CONFIG_WEAKENED");
     if (!source.test(file)) continue;
     if (!added) {
-      if (assertion.test(code) && replacements-- <= 0)
+      if ((assertion.test(code) && replacements-- <= 0) || r.removedCase)
         flag("ASSERTION_REMOVED");
       continue;
     }
-    const check = checks.get(r);
-    if (check)
+    const hits = checks.get(r) ?? [];
+    for (const check of hits)
       results.push({
         file,
         line,
         ...check,
         severity: registry[check.rule].severity,
       });
+    if (/\bif\s*\(\s*(?:false|0)\s*\)\s*\{?/.test(code)) {
+      let block = code;
+      for (
+        let j = i + 1;
+        j < Math.min(i + 8, statements.length) && !block.includes("}");
+        j++
+      ) {
+        const n = statements[j];
+        if (!n.added || n.file !== file || n.line > line + j - i) break;
+        block += " " + n.code;
+      }
+      if (assertion.test(block.split("}")[0]) && !hits.length)
+        flag("TRIVIAL_ASSERTION");
+    }
     if (skip.test(code)) flag("TEST_SKIPPED");
     if (/\b(catch|except)\b/.test(code)) {
       let block = code;
-      for (let j = i + 1; j < Math.min(i + 6, rows.length); j++) {
-        const n = rows[j];
+      for (let j = i + 1; j < Math.min(i + 6, statements.length); j++) {
+        const n = statements[j];
         if (!n.added || n.file !== file || n.line !== line + j - i) break;
         block += " " + n.code;
       }

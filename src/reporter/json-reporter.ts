@@ -1,3 +1,4 @@
+import { sanitize } from "./redact";
 import type { Receipt } from "../types";
 import { ordered, failed } from "./receipt";
 const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
@@ -16,7 +17,7 @@ function clip(s: string, max: number) {
   return "...";
 }
 export function json(input: Receipt) {
-  const r = ordered(input);
+  const r = ordered(sanitize(input));
   const out: Receipt = {
     ...r,
     findings: [],

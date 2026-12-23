@@ -1,8 +1,12 @@
+import { redact } from "./redact";
 import { stripVTControlCharacters } from "node:util";
 export function failureIds(log: string) {
   const ids = (re: RegExp) => [
     ...new Set(
-      Array.from(stripVTControlCharacters(log).matchAll(re), (m) => m[1]),
+      Array.from(
+        redact(stripVTControlCharacters(log)).matchAll(re),
+        (m) => m[1],
+      ),
     ),
   ];
   return {
@@ -11,7 +15,7 @@ export function failureIds(log: string) {
   };
 }
 export function distill(log: string) {
-  const lines = stripVTControlCharacters(log)
+  const lines = redact(stripVTControlCharacters(log))
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l && !/^(?:at |>|npm warn)/.test(l));

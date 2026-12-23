@@ -17,7 +17,7 @@ npx verdictgate init --all --hook
 npx verdictgate check
 ```
 
-Hook memakai CLI dari PATH atau menggunakan npx secara offline dari instalasi lokal atau cache npm. Untuk instalasi permanen, gunakan `npm install -D verdictgate@0.2.0`.
+Hook memakai CLI dari PATH atau menggunakan npx secara offline dari instalasi lokal atau cache npm. Untuk instalasi permanen, gunakan `npm install -D verdictgate@0.2.1`.
 
 ## Instalasi dari sumber
 
@@ -48,7 +48,7 @@ verdictgate check --json --all-findings
 
 `--version` atau `-v` mencetak versi paket. `--config path` dan `--config=path` membaca JSON tepercaya relatif ke direktori pemanggil. Kesalahan baca, JSON, dan skema menghasilkan ERROR. File eksternal tidak disalin. Perubahan konfigurasi terproteksi dalam diff tetap diblokir.
 
-Pilih satu cakupan. `--base ref` memindai perubahan dari merge base hingga HEAD (ref...HEAD). Jalankan dari checkout HEAD bersih karena perintah dan konfigurasi lokal memakai working tree. Pastikan riwayat Git cukup untuk menemukan merge base. Ref yang tidak dikenal menghasilkan ERROR.
+Pilih satu cakupan. `--base ref` memindai perubahan dari merge base hingga HEAD (ref...HEAD). Eksekusi penuh memeriksa status Git sebelum menjalankan gate di checkout saat ini. Perubahan lokal tracked, staged atau untracked yang tidak diabaikan menghasilkan ERROR (exit 2). Gunakan checkout bersih atau simpan pekerjaan dahulu. Untuk analisis statis pilih salah satu dari `--fast` dan `--no-exec`. Kombinasi keduanya dan flag ganda ditolak. Perubahan lokal konfigurasi repo tetap diblokir pada pemindaian statis tanpa konfigurasi eksternal. Pastikan riwayat Git cukup untuk menemukan merge base. Ref yang tidak dikenal menghasilkan ERROR.
 
 ### Snapshot --staged
 
@@ -56,18 +56,20 @@ Git menulis tree dari index lalu mengekspor salinan index yang dipatok ke tree i
 
 Hanya isi index tersedia. Submodule tidak diinisialisasi. Artefak build, virtualenv dan node_modules yang tidak terlacak tidak disalin atau ditautkan. Siapkan alat mandiri di PATH atau gunakan testCommand tepercaya untuk menyiapkan dependensi dari cache lokal di snapshot. Hindari PATH yang menunjuk sumber proyek dan instalasi editable. Perintah yang membutuhkan .git atau workspace lain bisa gagal. Tidak ada fallback ke working tree.
 
-`--report-full path` membuat file baru privat (pilih nama yang belum ada). Isinya termasuk seluruh temuan, cuplikan pelemahan, perintah, metrik, ringkasan error, identitas Git, OS, runtime dan coverage. diffSha256 merangkum urutan pasangan konten sebelum/sesudah dan path yang diproses scanner, bukan hash seluruh repo. File di luar cakupan dan konten yang tak terbaca karena batas ukuran tidak tercakup sepenuhnya. Periksa cuplikan, perintah dan pesan sebelum membagikan laporan. Log mentah tidak disertakan. `--json --all-findings` membuka batas stdout.
+`--report-full path` membuat file baru privat (pilih nama yang belum ada). Isinya termasuk seluruh temuan, cuplikan pelemahan, perintah, metrik, ringkasan error, identitas Git, OS, runtime dan coverage. diffSha256 merangkum urutan pasangan konten sebelum/sesudah dan path yang diproses scanner, bukan hash seluruh repo. File di luar cakupan dan konten yang tak terbaca karena batas ukuran tidak tercakup sepenuhnya. Periksa cuplikan, perintah dan pesan sebelum membagikan laporan. Log mentah tidak disertakan. Terminal, JSON dan laporan penuh menyamarkan token umum, kata sandi dan path home pengguna secara otomatis. Tinjau lagi sebelum berbagi karena format di luar pola dapat luput.
+
+Laporan penuh mencatat `workingTreeClean` sebelum gate, `executionSource` dan kategori yang dijalankan. Pada pemindaian statis tidak ada eksekusi gate. Status bersih tidak mencakup file ignored atau perubahan yang terjadi setelah pemeriksaan. `--json --all-findings` membuka batas stdout.
 
 ## Membaca laporan
 
 | Status | Exit | Arti |
 | --- | --- | --- |
 | PASS | 0 | Pemeriksaan yang dijalankan berhasil |
-| WARN | 0 | Ada peringatan atau kode berubah tanpa perintah tes yang terdeteksi |
+| WARN | 0 | Ada peringatan atau tidak ada gate tes pada pemeriksaan penuh |
 | BLOCKED | 1 | Ada temuan pemblokir, perintah gagal, timeout, atau nol tes atau bukti hasil tes tidak dikenali |
 | ERROR | 2 | Lingkungan, argumen, atau konfigurasi bermasalah |
 
-`--strict` menaikkan WARN menjadi BLOCKED. Mode JSON menyertakan lokasi, kode aturan, hasil perintah, dan jumlah entri yang dipangkas di `omitted`. Angka exit asli tetap terlihat jika runner melaporkan nol tes dengan exit 0. Timeout memakai exit null. Batas JSON schema v1 adalah **768 byte UTF-8** sebelum newline. Temuan pemblokir dan gate gagal diprioritaskan. Path panjang dipotong di tengah. Ringkasan menghitung seluruh temuan, termasuk entri yang dipangkas. Jika `omitted > 0`, jalankan ulang tanpa `--json` untuk laporan terminal yang lebih lengkap. Durasi gate memakai milidetik. Jika status ERROR, perbaiki masalah lingkungan dan ulangi pemeriksaan. Hasil gate yang sudah selesai tetap dicatat.
+`--strict` menaikkan WARN menjadi BLOCKED. Mode JSON menyertakan lokasi, kode aturan, hasil perintah, dan jumlah entri yang dipangkas di `omitted`. Angka exit asli tetap terlihat jika runner melaporkan nol tes dengan exit 0. Timeout memakai exit null. Batas JSON schema v1 adalah **768 byte UTF-8** termasuk newline. JSON ringkas menyertakan `scope` (worktree, staged, base) dan `head` tujuh karakter jika tersedia. Temuan pemblokir dan gate gagal diprioritaskan. Path panjang dipotong di tengah. Ringkasan menghitung seluruh temuan, termasuk entri yang dipangkas. Jika `omitted > 0`, jalankan ulang tanpa `--json` untuk laporan terminal yang lebih lengkap. Durasi gate memakai milidetik. Jika status ERROR, perbaiki masalah lingkungan dan ulangi pemeriksaan. Hasil gate yang sudah selesai tetap dicatat.
 
 ```json
 {"schemaVersion":1,"mode":"fast","status":"BLOCKED","summary":{"blockers":1,"warnings":0,"gatesPassed":0,"gatesFailed":0},"findings":[{"rule":"TEST_SKIPPED","severity":"block","line":5,"file":"auth.ts"}],"gates":[],"omitted":0,"note":"Static scan only"}
@@ -85,13 +87,14 @@ Scanner membaca perubahan staged dan unstaged secara terpisah serta file teks ba
 
 | Kode | Contoh yang diperiksa | Dampak |
 | --- | --- | --- |
+| NO_TEST_GATE | Eksekusi penuh tanpa gate tes, termasuk repo dokumentasi, menjadi BLOCKED dengan `--strict` | Peringatan |
 | TEST_SKIPPED | it.skip, test.only, pytest.mark.skip | Blokir |
 | ASSERTION_REMOVED | expect atau assert dihapus | Blokir |
 | TRIVIAL_ASSERTION | assert True, expect(1).toBe(1) | Blokir |
 | ASSERTION_WEAKENED | assertEqual diganti assertIsNotNone untuk ekspresi sama dalam satu hunk | Peringatan |
 | EMPTY_CATCH | catch kosong, return [], except dengan pass | Blokir |
-| TYPE_SUPPRESSION | @ts-ignore, as any, type: ignore, noqa | Blokir |
-| HARDCODED_MOCK_IN_PROD | data mock di luar tes | Blokir |
+| TYPE_SUPPRESSION | @ts-ignore, as any, as unknown as T, type: ignore, pyright: ignore, noqa | Blokir |
+| HARDCODED_MOCK_IN_PROD | objek, array atau fungsi dengan segmen nama mock, fake, stub atau dummy di luar tes | Blokir |
 | TODO_ADDED | TODO atau FIXME dalam komentar | Peringatan |
 | CONSOLE_DEBUG_LEFT | console.log, debug atau trace | Peringatan |
 | CONFIG_WEAKENED | strict dimatikan, ESLint diubah ke off, atau script verifikasi diganti echo, true, exit 0 | Blokir |
@@ -116,9 +119,11 @@ Contoh opsional di root repo sebelum mengaktifkan hook.
 - Node menggunakan script typecheck, lint, test melalui packageManager atau lockfile npm, pnpm, Yarn, Bun. Python menggunakan unittest atau pytest serta mypy dan ruff bila terdeteksi. Siapkan alat proyek di PATH.
 - Perubahan lokal pada .verdictgate.json memblokir eksekusi. Minta maintainer meninjau dan melakukan commit konfigurasi secara terpisah sebelum memasang hook.
 
-Python dengan bukti unittest tanpa sinyal pytest memakai `python -m unittest discover` (atau python3). Jika semua file tes berada dalam tests, pencarian dimulai di sana. Konfigurasi pytest, conftest.py, dependensi atau impor pytest memprioritaskan `pytest -q`. File tes konvensional tanpa impor runner juga memakai pytest.
+Python dengan bukti unittest tanpa sinyal pytest memuat modul `test_*.py` dan `*_test.py` dari root dan subdirektori. Loader unittest menjalankan grup terpisah untuk akar impor nonpaket dan mencatat `directories`. Folder dependensi, cache dan build umum dilewati. Untuk layout khusus atau discovery kustom gunakan testCommand. Konfigurasi pytest, conftest.py, dependensi atau impor pytest memprioritaskan `pytest -q`. File tes konvensional tanpa impor runner juga memakai pytest.
 
-Gate tes perlu ringkasan positif unittest, pytest, Jest, Vitest, Mocha atau node --test. Exit 0 dengan output kosong atau tidak dikenali memblokir dengan UNVERIFIED_TEST_OUTPUT. Tanpa tes lulus, ZERO_TESTS memblokir. Dalam mode strict, skipped atau expected failures (termasuk xfailed) memblokir sekalipun ada tes lain lulus. Parser membaca 64 KiB teks terakhir secara perkiraan. Output yang ditiru dapat mengecohnya.
+Gate tes perlu ringkasan positif unittest, pytest, Jest, Vitest, Mocha atau node --test. Exit 0 dengan output kosong atau tidak dikenali memblokir dengan UNVERIFIED_TEST_OUTPUT. Tanpa tes lulus, ZERO_TESTS memblokir. Dalam mode strict, skipped atau expected failures (termasuk xfailed) memblokir sekalipun ada tes lain lulus. Parser menggabungkan ringkasan beberapa suite per gate. Satu suite kosong atau gagal memblokir meski exit akhir 0. Laporan penuh mencatat `suitesDetected` dan `metricStatus` (complete, partial, unknown). Runner menyimpan awal dan akhir log serta baris penting dengan batas memori.
+
+Pola teks yang menyerupai ringkasan runner masih bisa menyesatkan parser. Scanner tidak memblokir semua anotasi `: any` karena banyak proyek lama menggunakannya. Parsing laporan terstruktur, AST multiline, perubahan lintas hunk dan orkestrasi monorepo penuh masih di luar cakupan patch. Lihat [catatan rilis 0.2.1](docs/release-v0.2.1.md).
 
 ## Integrasi agen
 

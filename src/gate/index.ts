@@ -7,17 +7,31 @@ export async function execute(
   strict = false,
 ) {
   const results: GateResult[] = [];
-  for (const { name, cmd } of detect(config.testCommand)) {
+  for (const { name, cmd, category, directories, native } of detect(
+    config.testCommand,
+  )) {
     const start = Date.now();
     try {
       results.push({
         cmd,
-        ...(await run(name, cmd, config.timeoutMs, changed, strict)),
+        category,
+        directories,
+        ...(await run(
+          name,
+          cmd,
+          config.timeoutMs,
+          changed,
+          strict,
+          category,
+          native,
+        )),
       });
     } catch (e) {
       results.push({
         name,
         cmd,
+        category,
+        directories,
         exit: null,
         durationMs: Date.now() - start,
         error: "INFRA: " + String(e),

@@ -284,7 +284,8 @@ test("root formatter config does not launch pytest", () => {
   save("pyproject.toml", "[tool.black]\nline-length=88");
   const r = JSON.parse(cli("check", "--json").stdout);
   expect(r.gates).toEqual([]);
-  expect(r.status).toBe("PASS");
+  expect(r.status).toBe("WARN");
+  expect(r.findings[0].rule).toBe("NO_TEST_GATE");
 });
 test("staged file retains independent multiline context", () => {
   save("a.js", "/*\nexample\n*/");

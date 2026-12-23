@@ -91,11 +91,18 @@ export function init(flags: Set<string>, write = writeFileSync) {
       if (before) {
         if (!readFileSync(path).equals(before))
           throw Error("File changed: " + path);
-        undo.push(() => {
+        const restore = () => {
           writeFileSync(path, before);
           chmodSync(path, mode!);
-        });
-        write(path, next);
+        };
+        try {
+          write(path, next);
+        } catch (e) {
+          // A short write may have modified the file before failing.
+          if (!readFileSync(path).equals(before)) undo.push(restore);
+          throw e;
+        }
+        undo.push(restore);
       } else {
         writeFileSync(path, "", { flag: "wx" });
         undo.push(() => unlinkSync(path));

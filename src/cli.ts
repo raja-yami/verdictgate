@@ -1,4 +1,4 @@
-import { scope, snapshot } from "./git/scope";
+import { checkoutState, scope, snapshot } from "./git/scope";
 import { resolve } from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
 import { init, template } from "./adapters";
@@ -14,8 +14,13 @@ import { terminal } from "./reporter/terminal-reporter";
 import { json } from "./reporter/json-reporter";
 import type { Receipt, ExitCode } from "./types";
 
+import { sanitize, redact } from "./reporter/redact";
+let head: string | undefined;
 const [command, ...args] = process.argv.slice(2);
 const flags = new Set(args);
+const baseRequested = args.some(
+  (a) => a === "--base" || a.startsWith("--base="),
+);
 const mode = flags.has("--fast")
   ? "fast"
   : flags.has("--no-exec")
@@ -23,6 +28,15 @@ const mode = flags.has("--fast")
     : "full";
 const fast = flags.has("--fast") || flags.has("--no-exec");
 function report(receipt: Receipt, scope = "working-tree", tree?: string) {
+  receipt = sanitize({
+    ...receipt,
+    scope: flags.has("--staged")
+      ? "staged"
+      : baseRequested
+        ? "base"
+        : "worktree",
+    head,
+  });
   const exit: ExitCode =
     receipt.status === "ERROR" ? 2 : receipt.status === "BLOCKED" ? 1 : 0;
   process.exitCode = exit;
@@ -59,6 +73,9 @@ async function main() {
     );
     return;
   }
+  if (flags.has("--fast") && flags.has("--no-exec"))
+    throw Error("--fast and --no-exec are mutually exclusive");
+  if (new Set(args).size !== args.length) throw Error("Duplicate flag");
   const valid =
     command === "check"
       ? [
@@ -77,14 +94,20 @@ async function main() {
     throw Error("Invalid arguments. See --help");
   process.chdir(git("rev-parse", "--show-toplevel").trimEnd());
   if (command === "init") {
-    process.stdout.write(init(flags).join("\n") + "\n");
+    process.stdout.write(redact(init(flags).join("\n")) + "\n");
 
     return;
   }
   const range = scope(
     flags.has("--staged"),
     options.get("--base"),
-    options.has("--report-full"),
+    options.has("--report-full") || flags.has("--json"),
+  );
+  head = range.headSha?.slice(0, 7);
+  const { workingTreeClean, dirtyConfig } = checkoutState(
+    !!range.baseSha,
+    !fast,
+    options.has("--config"),
   );
   const hook =
     !range.treeSha && !range.baseSha && hookChanged(template("pre-commit.sh"));
@@ -97,6 +120,11 @@ async function main() {
     template("agents-snippet.md"),
     range,
   );
+  if (
+    dirtyConfig &&
+    !sets.some((rows) => rows.some((r) => r.file === ".verdictgate.json"))
+  )
+    sets.push([{ file: ".verdictgate.json", line: 1, text: "", added: true }]);
   const result = await snapshot(range.treeSha, async () => {
     const unsafe = sets.some((rows) =>
       rows.some((r) => r.file === ".verdictgate.json"),
@@ -145,12 +173,14 @@ async function main() {
         ? []
         : await execute(settings, changed, flags.has("--strict"));
     const missing =
-      changed &&
-      !fast &&
-      !unsafe &&
-      !gates.some(
-        (g) => g.name.includes("test") || g.error?.startsWith("INFRA:"),
-      );
+      !fast && !unsafe && !gates.some((g) => g.category === "test");
+    if (missing)
+      findings.push({
+        file: ".",
+        line: 1,
+        severity: "warn",
+        rule: "NO_TEST_GATE",
+      });
     const note =
       [
         unsafe
@@ -177,16 +207,16 @@ async function main() {
         gates,
         flags.has("--strict"),
         note,
-        Number(missing) + skipped.length,
+        skipped.length,
       ),
     };
   });
   const { data, configSource } = result;
   const path = options.get("--report-full");
   if (path) {
-    const names = data.gates.map((g) => g.name);
+    const names = [...new Set(data.gates.map((g) => g.category))];
     const notEvaluated = ["lint", "typecheck", "test"].filter(
-      (name) => !names.some((n) => n.includes(name)),
+      (name) => !names.some((n) => n === name),
     );
     const audit = {
       ...data,
@@ -195,6 +225,12 @@ async function main() {
       runtime: process.version,
       strict: flags.has("--strict"),
       scope: scopeName,
+      workingTreeClean,
+      executionSource: range.treeSha
+        ? "staged-snapshot"
+        : range.baseSha && !fast
+          ? "head-verified-worktree"
+          : "working-tree",
       configSource,
       baseSha: range.baseSha ?? null,
       headSha: range.headSha ?? null,
@@ -218,13 +254,20 @@ async function main() {
         error: g.error ?? null,
       })),
     };
-    writeFileSync(path, JSON.stringify(audit, null, 2) + "\n", {
+    writeFileSync(path, JSON.stringify(sanitize(audit), null, 2) + "\n", {
       flag: "wx",
       mode: 0o600,
     });
   }
   report(data, scopeName, range.treeSha);
 }
-main().catch((e) =>
-  report(receipt(mode, [], [], false, String(e.message), 0, true)),
-);
+main().catch((e) => {
+  if (!head && flags.has("--json")) {
+    try {
+      head = git("rev-parse", "--verify", "HEAD").trim().slice(0, 7);
+    } catch {
+      head = undefined; // no repository or unborn branch
+    }
+  }
+  report(receipt(mode, [], [], false, String(e.message), 0, true));
+});
