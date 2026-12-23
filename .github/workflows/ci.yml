@@ -7,8 +7,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Hosted ARM64 capacity exhausted before checkout on two consecutive runs.
-        os: [ubuntu-latest, windows-latest, macos-15-intel]
+        # Both Intel attempts for run 11 were cancelled before checkout.
+        os: [ubuntu-latest, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
