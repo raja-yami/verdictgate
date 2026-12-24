@@ -71,7 +71,12 @@ export async function execute(
           strict,
           gate.category,
           undefined,
-          { cwd: resolvedCwd, packages },
+          {
+            cwd: resolvedCwd,
+            packages,
+            reportFormat: gate.reportFormat,
+            reportPath: gate.reportPath,
+          },
         );
         results.push({
           cmd: gate.cmd,

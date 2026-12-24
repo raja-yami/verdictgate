@@ -1,18 +1,8 @@
 import { redact } from "./redact";
 import { stripVTControlCharacters } from "node:util";
+import { extractFailures } from "../gate/parsers/text";
 export function failureIds(log: string) {
-  const ids = (re: RegExp) => [
-    ...new Set(
-      Array.from(
-        redact(stripVTControlCharacters(log)).matchAll(re),
-        (m) => m[1],
-      ),
-    ),
-  ];
-  return {
-    failedTestIds: ids(/^\s*(?:FAIL:|FAILED(?![ \t]+\()|✖|×|FAIL)\s+(\S+)/gm),
-    errorTestIds: ids(/^\s*ERROR:\s+(\S+)/gm),
-  };
+  return extractFailures(log);
 }
 export function distill(log: string) {
   const lines = redact(stripVTControlCharacters(log))

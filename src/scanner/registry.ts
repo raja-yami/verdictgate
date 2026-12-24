@@ -49,6 +49,12 @@ const rules = [
     "New archive or oversized binary file added",
     /.*/,
   ),
+  entry(
+    "MISSING_BASELINE_TESTS",
+    "warn",
+    "Baseline tests from manifest did not run",
+    /.*/,
+  ),
   entry("CONFIG_WEAKENED", "block", "Verification weakened", configuration),
   entry(
     "VERDICTGATE_TAMPERED",

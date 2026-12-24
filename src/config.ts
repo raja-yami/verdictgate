@@ -148,6 +148,7 @@ const allowedKeys = [
   "coverage",
   "rules",
   "hygiene",
+  "manifest",
 ];
 
 function validateRules(raw: unknown): boolean {
@@ -237,7 +238,22 @@ export function config(external?: string): Config {
         ("maxBinaryBytes" in result.hygiene &&
           result.hygiene.maxBinaryBytes !== undefined &&
           (!Number.isInteger(result.hygiene.maxBinaryBytes) ||
-            result.hygiene.maxBinaryBytes < 0))))
+            result.hygiene.maxBinaryBytes < 0)))) ||
+    ("manifest" in result &&
+      result.manifest !== undefined &&
+      (!result.manifest ||
+        typeof result.manifest !== "object" ||
+        Array.isArray(result.manifest) ||
+        Object.keys(result.manifest).some(
+          (k) => k !== "path" && k !== "enforce",
+        ) ||
+        ("path" in result.manifest &&
+          result.manifest.path !== undefined &&
+          (typeof result.manifest.path !== "string" ||
+            !isSafeRelativePath(result.manifest.path.trim()))) ||
+        ("enforce" in result.manifest &&
+          result.manifest.enforce !== undefined &&
+          typeof result.manifest.enforce !== "boolean")))
   )
     throw Error("Invalid " + path);
   return result;

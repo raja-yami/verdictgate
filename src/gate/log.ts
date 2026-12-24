@@ -10,7 +10,7 @@ export function capture() {
   function line(raw: string) {
     const s = stripVTControlCharacters(raw).trim();
     if (
-      !/^(?:[#ℹ] (?:tests|pass|fail|cancelled|skipped|todo) |Ran |OK(?:$| \()|FAILED\b|NO TESTS|Tests[: ]|=*\s*\d+ |no tests?|collected 0|FAIL:|ERROR:|AssertionError|not ok|✖|×|FAIL )/i.test(
+      !/^(?:[#ℹ] (?:tests|pass|fail|cancelled|skipped|todo|Subtest:) |TAP version |1\.\.\d+|---\s*$|\.\.\.\s*$|Bail out!|location:|error:|failureType:|Ran |OK(?:$| \()|FAILED\b|NO TESTS|Tests[: ]|=*\s*\d+ |no tests?|collected 0|FAIL:|ERROR:|ERROR collecting|AssertionError|ERR_MODULE_NOT_FOUND|ImportError|ModuleNotFoundError|SyntaxError|not ok|ok \d+ |✖|×|● |FAIL |test at )/i.test(
         s,
       ) &&
       !/^(?:ok \d+ - |✔ ).+\.[cm]?[jt]sx?(?: \([\d.]+ms\))?$/.test(s)

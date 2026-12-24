@@ -6,6 +6,12 @@ import { config } from "./config";
 import { git, changes } from "./git/diff-reader";
 import { computePackageCoverage } from "./git/packages";
 import { execute } from "./gate";
+import {
+  DEFAULT_MANIFEST_PATH,
+  checkManifest,
+  loadManifest,
+  saveManifest,
+} from "./gate/manifest";
 import { hookChanged } from "./adapters/hook-installer";
 import { receipt } from "./reporter/receipt";
 import { registry } from "./scanner/registry";
@@ -55,7 +61,7 @@ async function main() {
     return;
   }
   const options = new Map<string, string>();
-  if (command === "check") {
+  if (command === "check" || command === "manifest") {
     for (let i = 0; i < args.length; i++) {
       const key = args[i].split("=")[0];
       if (!["--config", "--base", "--report-full"].includes(key)) continue;
@@ -71,13 +77,27 @@ async function main() {
     console.log(
       "verdictgate " +
         __VERSION__ +
-        "\n  check [--json] [--fast | --no-exec] [--strict] [--config path] [--staged | --base ref] [--report-full path] [--all-findings]\n  init [--all | --skill --agents-md --cursor] [--hook]",
+        "\n  check [--json] [--fast | --no-exec] [--strict] [--config path] [--staged | --base ref] [--report-full path] [--all-findings] [--check-manifest]\n  manifest update [--config path]\n  init [--all | --skill --agents-md --cursor] [--hook]",
     );
     return;
   }
   if (flags.has("--fast") && flags.has("--no-exec"))
     throw Error("--fast and --no-exec are mutually exclusive");
   if (new Set(args).size !== args.length) throw Error("Duplicate flag");
+  if (command === "manifest") {
+    if (args.length !== 1 || args[0] !== "update")
+      throw Error("Usage: verdictgate manifest update [--config path]");
+    process.chdir(git("rev-parse", "--show-toplevel").trimEnd());
+    const external = options.get("--config");
+    const settings = config(external);
+    const gates = await execute(settings, false, false, [], process.cwd());
+    const manifestPath = settings.manifest?.path ?? DEFAULT_MANIFEST_PATH;
+    const saved = saveManifest(gates, manifestPath);
+    process.stdout.write(
+      redact(`Updated ${manifestPath} (${Object.keys(saved.gates).length} gate(s))`) + "\n",
+    );
+    return;
+  }
   const valid =
     command === "check"
       ? [
@@ -87,6 +107,7 @@ async function main() {
           "--strict",
           "--fast",
           "--no-exec",
+          "--check-manifest",
         ]
       : ["--all", "--hook", "--skill", "--agents-md", "--cursor"];
   if (
@@ -319,6 +340,23 @@ async function main() {
       );
       packageCoverage = cov.coverage;
       findings.push(...cov.findings);
+      const manifestPath = settings.manifest?.path ?? DEFAULT_MANIFEST_PATH;
+      const shouldCheckManifest =
+        flags.has("--check-manifest") ||
+        settings.manifest?.enforce === true ||
+        existsSync(manifestPath);
+      if (shouldCheckManifest) {
+        const manifest = loadManifest(manifestPath);
+        if (manifest) {
+          findings.push(
+            ...checkManifest(
+              manifest,
+              gates,
+              settings.manifest?.enforce === true,
+            ),
+          );
+        }
+      }
     }
     findings = applyWaivers(findings, settings.waivers);
     const note =

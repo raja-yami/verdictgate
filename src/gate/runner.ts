@@ -1,13 +1,40 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { capture } from "./log";
 import { failureIds, distill } from "../reporter/distiller";
 import { metrics, zero } from "./zero-test-guard";
-import type { GateResult } from "../types";
+import { parseStructuredReport } from "./parsers";
+import type { GateResult, ReportFormat } from "../types";
 import { categoryOf, type Step } from "./stack-detector";
+
 export type RunOptions = {
   cwd?: string;
   packages?: string[];
+  reportFormat?: ReportFormat;
+  reportPath?: string | null;
 };
+
+function reportSignature(fullPath: string): {
+  exists: boolean;
+  mtimeMs: number;
+  sha256: string;
+} {
+  if (!existsSync(fullPath)) return { exists: false, mtimeMs: 0, sha256: "" };
+  try {
+    const st = statSync(fullPath);
+    const data = readFileSync(fullPath);
+    return {
+      exists: true,
+      mtimeMs: st.mtimeMs,
+      sha256: createHash("sha256").update(data).digest("hex"),
+    };
+  } catch {
+    return { exists: false, mtimeMs: 0, sha256: "" };
+  }
+}
+
 export function run(
   name: string,
   cmd: string,
@@ -19,7 +46,13 @@ export function run(
   opts?: RunOptions,
 ): Promise<GateResult> {
   const start = Date.now();
-  return new Promise((resolve, reject) => {
+  const baseCwd = opts?.cwd ?? process.cwd();
+  const fullReportPath = opts?.reportPath
+    ? resolve(baseCwd, opts.reportPath)
+    : undefined;
+  const preReport = fullReportPath ? reportSignature(fullReportPath) : undefined;
+
+  return new Promise((resolveRun, reject) => {
     const win = process.platform === "win32";
     const child = spawn(native?.program ?? cmd, native?.args ?? [], {
       shell: !native,
@@ -53,7 +86,7 @@ export function run(
       }
       child.stdout.destroy();
       child.stderr.destroy();
-      resolve({
+      resolveRun({
         name,
         category,
         ...(opts?.packages ? { packages: opts.packages } : {}),
@@ -75,7 +108,7 @@ export function run(
         exit === 9009 ||
         /is not recognized as an internal or external command/i.test(log)
       ) {
-        resolve({
+        resolveRun({
           name,
           category,
           ...(opts?.packages ? { packages: opts.packages } : {}),
@@ -87,12 +120,44 @@ export function run(
       }
 
       const test = category === "test";
-      const stats = test ? metrics(output) : undefined;
+      const reportFormat = opts?.reportFormat ?? "auto";
+      let structured: ReturnType<typeof parseStructuredReport>;
+      let staleReport = false;
+
+      if (test && fullReportPath && preReport) {
+        const postReport = reportSignature(fullReportPath);
+        const fresh =
+          postReport.exists &&
+          (!preReport.exists ||
+            postReport.mtimeMs > preReport.mtimeMs ||
+            postReport.sha256 !== preReport.sha256);
+        if (!fresh) {
+          staleReport = true;
+        } else {
+          try {
+            const body = readFileSync(fullReportPath, "utf8");
+            structured = parseStructuredReport(reportFormat, body);
+          } catch {
+            staleReport = true;
+          }
+        }
+      } else if (test && reportFormat !== "text") {
+        // Parse structured TAP/JUnit emitted directly to stdout/stderr
+        structured = parseStructuredReport(reportFormat, output + "\n" + log);
+      }
+
+      const stats = test ? (structured ?? metrics(output)) : undefined;
       let error =
         exit !== 0 ? distill(output + "\n" + log) || "FAILED" : undefined;
-      if (test && stats?.emptySuite && !stats.testsFailed) error = "ZERO_TESTS";
-      else if (test && exit === 0) {
-        if (overflow) error = "PARTIAL_TEST_OUTPUT";
+
+      if (staleReport) {
+        error = "STALE_REPORT_FILE";
+      } else if (structured && exit !== 0 && structured.failedTestIds.length) {
+        error = ("Failed: " + structured.failedTestIds.join(", ")).slice(0, 140);
+      } else if (test && stats?.emptySuite && !stats.testsFailed) {
+        error = "ZERO_TESTS";
+      } else if (test && exit === 0) {
+        if (overflow && !structured) error = "PARTIAL_TEST_OUTPUT";
         else if (stats?.testsFailed) error = "FAILED_TESTS";
         else if (!stats)
           error = zero(log) ? "ZERO_TESTS" : "UNVERIFIED_TEST_OUTPUT";
@@ -103,23 +168,50 @@ export function run(
           error = "SKIPPED_OR_EXPECTED_FAILURES";
         else if (!stats.testsPassed) error = "ZERO_TESTS";
       }
-      resolve({
+
+      const failInfo = test
+        ? structured
+          ? {
+              executedTestIds: structured.executedTestIds,
+              failedTestIds: structured.failedTestIds,
+              errorTestIds: structured.errorTestIds,
+              failedTestDetails: structured.failedTestDetails,
+              failureIdConfidence: structured.failureIdConfidence,
+            }
+          : exit !== 0
+            ? failureIds(output + "\n" + log)
+            : {}
+        : {};
+
+      resolveRun({
         name,
         category,
         ...(opts?.packages ? { packages: opts.packages } : {}),
         durationMs: Date.now() - start,
         exit,
         error,
-        ...stats,
-        ...(test
+        ...(stats
           ? {
-              suitesDetected: stats?.suitesDetected ?? 0,
-              metricStatus: overflow
-                ? ("partial" as const)
-                : (stats?.metricStatus ?? ("unknown" as const)),
+              suitesDetected: stats.suitesDetected,
+              metricStatus:
+                overflow && !structured
+                  ? ("partial" as const)
+                  : stats.metricStatus,
+              testsRan: stats.testsRan,
+              testsPassed: stats.testsPassed,
+              testsFailed: stats.testsFailed,
+              testsSkipped: stats.testsSkipped,
+              expectedFailures: stats.expectedFailures,
             }
-          : {}),
-        ...(test && exit !== 0 ? failureIds(output + "\n" + log) : {}),
+          : test
+            ? {
+                suitesDetected: 0,
+                metricStatus: overflow
+                  ? ("partial" as const)
+                  : ("unknown" as const),
+              }
+            : {}),
+        ...failInfo,
       });
     });
   });
