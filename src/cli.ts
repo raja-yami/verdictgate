@@ -1,9 +1,10 @@
 import { checkoutState, scope, snapshot } from "./git/scope";
-import { resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
 import { init, template } from "./adapters";
 import { config } from "./config";
 import { git, changes } from "./git/diff-reader";
+import { captureFingerprint } from "./git/freshness";
 import { computePackageCoverage } from "./git/packages";
 import { execute } from "./gate";
 import {
@@ -20,10 +21,12 @@ import { applyWaivers, scanWithMeta } from "./scanner";
 import { matchGlob } from "./scanner/glob";
 import { terminal } from "./reporter/terminal-reporter";
 import { json } from "./reporter/json-reporter";
+import { buildSchemaV2, type SchemaV2Options } from "./reporter/schema-v2";
 import type { Receipt, ExitCode, PackageCoverage } from "./types";
 
 import { sanitize, redact } from "./reporter/redact";
 let head: string | undefined;
+let schemaVersion: 1 | 2 = 1;
 const [command, ...args] = process.argv.slice(2);
 const flags = new Set(args);
 const baseRequested = args.some(
@@ -35,26 +38,39 @@ const mode = flags.has("--fast")
     ? "no-exec"
     : "full";
 const fast = flags.has("--fast") || flags.has("--no-exec");
-function report(receipt: Receipt, scope = "working-tree", tree?: string) {
-  receipt = sanitize({
-    ...receipt,
-    scope: flags.has("--staged")
-      ? "staged"
-      : baseRequested
-        ? "base"
-        : "worktree",
+
+function report(
+  data: Receipt,
+  scopeName = "working-tree",
+  tree?: string,
+  v2Opts?: SchemaV2Options,
+) {
+  const scopeVal: "staged" | "base" | "worktree" = flags.has("--staged")
+    ? "staged"
+    : baseRequested
+      ? "base"
+      : "worktree";
+  const enriched = sanitize({
+    ...data,
+    scope: scopeVal,
     head,
   });
   const exit: ExitCode =
-    receipt.status === "ERROR" ? 2 : receipt.status === "BLOCKED" ? 1 : 0;
+    enriched.status === "ERROR" ? 2 : enriched.status === "BLOCKED" ? 1 : 0;
   process.exitCode = exit;
+
+  if (flags.has("--json") && schemaVersion === 2 && v2Opts) {
+    process.stdout.write(JSON.stringify(buildSchemaV2(enriched, v2Opts)) + "\n");
+    return;
+  }
   const output = flags.has("--json")
     ? flags.has("--all-findings")
-      ? JSON.stringify(receipt)
-      : json(receipt)
-    : terminal(receipt, scope, tree);
+      ? JSON.stringify(enriched)
+      : json(enriched)
+    : terminal(enriched, scopeName, tree);
   process.stdout.write(output + "\n");
 }
+
 async function main() {
   if (command === "-v" || command === "--version") {
     process.stdout.write(__VERSION__ + "\n");
@@ -64,12 +80,20 @@ async function main() {
   if (command === "check" || command === "manifest") {
     for (let i = 0; i < args.length; i++) {
       const key = args[i].split("=")[0];
-      if (!["--config", "--base", "--report-full"].includes(key)) continue;
+      if (!["--config", "--base", "--report-full", "--schema"].includes(key))
+        continue;
       const separate = args[i] === key;
       const value = separate ? args[i + 1] : args[i].slice(key.length + 1);
       if (!value || value.startsWith("-") || options.has(key))
         throw Error("Invalid or missing " + key);
-      options.set(key, key === "--base" ? value : resolve(value));
+      if (key === "--schema") {
+        if (value !== "1" && value !== "2")
+          throw Error("Invalid --schema value: expected 1 or 2");
+        schemaVersion = value === "2" ? 2 : 1;
+        options.set(key, value);
+      } else {
+        options.set(key, key === "--base" ? value : resolve(value));
+      }
       args.splice(i--, separate ? 2 : 1);
     }
   }
@@ -77,7 +101,7 @@ async function main() {
     console.log(
       "verdictgate " +
         __VERSION__ +
-        "\n  check [--json] [--fast | --no-exec] [--strict] [--config path] [--staged | --base ref] [--report-full path] [--all-findings] [--check-manifest]\n  manifest update [--config path]\n  init [--all | --skill --agents-md --cursor] [--hook]",
+        "\n  check [--json] [--schema 1|2] [--fast | --no-exec] [--strict] [--config path] [--staged | --base ref] [--report-full path] [--all-findings] [--check-manifest]\n  manifest update [--config path]\n  init [--all | --skill --agents-md --cursor] [--hook]",
     );
     return;
   }
@@ -94,7 +118,9 @@ async function main() {
     const manifestPath = settings.manifest?.path ?? DEFAULT_MANIFEST_PATH;
     const saved = saveManifest(gates, manifestPath);
     process.stdout.write(
-      redact(`Updated ${manifestPath} (${Object.keys(saved.gates).length} gate(s))`) + "\n",
+      redact(
+        `Updated ${manifestPath} (${Object.keys(saved.gates).length} gate(s))`,
+      ) + "\n",
     );
     return;
   }
@@ -118,7 +144,6 @@ async function main() {
   process.chdir(git("rev-parse", "--show-toplevel").trimEnd());
   if (command === "init") {
     process.stdout.write(redact(init(flags).join("\n")) + "\n");
-
     return;
   }
   const range = scope(
@@ -139,6 +164,16 @@ async function main() {
     : range.baseSha
       ? "base"
       : "working-tree";
+  const scopeVal: "worktree" | "staged" | "base" = range.treeSha
+    ? "staged"
+    : range.baseSha
+      ? "base"
+      : "worktree";
+  const executionSource = range.treeSha
+    ? "staged-snapshot"
+    : range.baseSha && !fast
+      ? "head-verified-worktree"
+      : "working-tree";
   const {
     sets,
     skipped,
@@ -154,14 +189,17 @@ async function main() {
   )
     sets.push([{ file: ".verdictgate.json", line: 1, text: "", added: true }]);
 
-  const writeAudit = (
-    data: Receipt,
-    configSource: string,
-    packageCoverage?: PackageCoverage,
-    parseConfidence: "structural" | "heuristic" = "structural",
-  ) => {
+  const writeAudit = (data: Receipt, v2Opts: SchemaV2Options) => {
     const path = options.get("--report-full");
     if (!path) return;
+    if (schemaVersion === 2) {
+      writeFileSync(
+        path,
+        JSON.stringify(buildSchemaV2(data, v2Opts), null, 2) + "\n",
+        { flag: "wx", mode: 0o600 },
+      );
+      return;
+    }
     const names = [...new Set(data.gates.map((g) => g.category))];
     const notEvaluated = ["lint", "typecheck", "test"].filter(
       (name) => !names.some((n) => n === name),
@@ -172,28 +210,27 @@ async function main() {
       os: { platform: process.platform, arch: process.arch },
       runtime: process.version,
       strict: flags.has("--strict"),
+      evidenceFresh: v2Opts.evidenceFresh,
       scope: scopeName,
       workingTreeClean,
-      executionSource: range.treeSha
-        ? "staged-snapshot"
-        : range.baseSha && !fast
-          ? "head-verified-worktree"
-          : "working-tree",
-      configSource,
+      executionSource,
+      configSource: v2Opts.configSource,
       baseSha: range.baseSha ?? null,
       headSha: range.headSha ?? null,
       treeSha: range.treeSha ?? null,
       diffSha256,
-      parseConfidence,
+      parseConfidence: v2Opts.parseConfidence ?? "structural",
       coverage: {
         evaluated: ["scanner", ...names],
         notEvaluated,
         skipped,
-        changedPackages: packageCoverage?.changedPackages ?? [],
-        verifiedPackages: packageCoverage?.verifiedPackages ?? [],
-        unverifiedPackages: packageCoverage?.unverifiedPackages ?? [],
-        missingRequiredGates: packageCoverage?.missingRequiredGates ?? [],
-        complete: packageCoverage?.complete ?? notEvaluated.length === 0,
+        submodulesDetected: v2Opts.submodulesDetected ?? [],
+        changedPackages: v2Opts.packageCoverage?.changedPackages ?? [],
+        verifiedPackages: v2Opts.packageCoverage?.verifiedPackages ?? [],
+        unverifiedPackages: v2Opts.packageCoverage?.unverifiedPackages ?? [],
+        missingRequiredGates: v2Opts.packageCoverage?.missingRequiredGates ?? [],
+        complete:
+          v2Opts.packageCoverage?.complete ?? notEvaluated.length === 0,
         semanticCorrectness: "not_evaluated",
       },
       gates: data.gates.map((g) => ({
@@ -204,6 +241,7 @@ async function main() {
         expectedFailures: null,
         failedTestIds: [],
         errorTestIds: [],
+        failedTestDetails: [],
         ...g,
         error: g.error ?? null,
       })),
@@ -234,12 +272,29 @@ async function main() {
       ? "No staged changes"
       : "No changes against base";
     const data = receipt(mode, [], [], flags.has("--strict"), emptyNote, 0);
-    writeAudit(data, configSource);
-    report(data, scopeName, range.treeSha);
+    const v2Opts: SchemaV2Options = {
+      version: __VERSION__,
+      scope: scopeVal,
+      head,
+      strict: flags.has("--strict"),
+      evidenceFresh: true,
+      diffSha256,
+      workingTreeClean,
+      executionSource,
+      configSource,
+      baseSha: range.baseSha ?? null,
+      headSha: range.headSha ?? null,
+      treeSha: range.treeSha ?? null,
+      skipped,
+      submodulesDetected: [],
+      parseConfidence: "structural",
+    };
+    writeAudit(data, v2Opts);
+    report(data, scopeName, range.treeSha, v2Opts);
     return;
   }
 
-  const result = await snapshot(range.treeSha, async () => {
+  const result = await snapshot(range.treeSha, async (submodules) => {
     const unsafe = sets.some((rows) =>
       rows.some((r) => r.file === ".verdictgate.json"),
     );
@@ -286,7 +341,9 @@ async function main() {
         if (settings.allowlist.some((p) => matchGlob(p, meta.file))) continue;
         const flagged =
           meta.isArchive ||
-          (maxBinaryBytes > 0 && meta.isBinary && (meta.size ?? 0) > maxBinaryBytes);
+          (maxBinaryBytes > 0 &&
+            meta.isBinary &&
+            (meta.size ?? 0) > maxBinaryBytes);
         if (!flagged) continue;
         const sev =
           settings.rules?.LARGE_BINARY_OR_ARCHIVE === "block"
@@ -310,16 +367,40 @@ async function main() {
         rule: "VERDICTGATE_TAMPERED",
         severity: registry.VERDICTGATE_TAMPERED.severity,
       });
-    const gates =
-      fast || unsafe
-        ? []
-        : await execute(
-            settings,
-            changed,
-            flags.has("--strict"),
-            changedFiles,
-            process.cwd(),
-          );
+
+    // Evidence Freshness Guard: ignore ephemeral runtime caches & configured reportPath outputs.
+    const ignoredReportPaths = (settings.gates ?? [])
+      .filter((g) => g.reportPath)
+      .map((g) => join(g.cwd ?? ".", g.reportPath!).replaceAll("\\", "/"));
+    const shouldRunGates = !fast && !unsafe;
+    const beforeFp =
+      shouldRunGates && !range.treeSha
+        ? captureFingerprint(ignoredReportPaths)
+        : "";
+    const gates = shouldRunGates
+      ? await execute(
+          settings,
+          changed,
+          flags.has("--strict"),
+          changedFiles,
+          process.cwd(),
+        )
+      : [];
+    const afterFp =
+      shouldRunGates && !range.treeSha
+        ? captureFingerprint(ignoredReportPaths)
+        : "";
+    const evidenceFresh = !shouldRunGates || !!range.treeSha || beforeFp === afterFp;
+    if (!evidenceFresh) {
+      findings.push({
+        file: ".",
+        line: 1,
+        rule: "STALE_EVIDENCE",
+        severity: "block",
+        message: "Repository files changed during gate execution",
+      });
+    }
+
     const missing =
       !fast && !unsafe && !gates.some((g) => g.category === "test");
     if (missing)
@@ -377,23 +458,55 @@ async function main() {
       ]
         .filter(Boolean)
         .join(". ") || undefined;
+
+    const totalSkippedTests = gates.reduce(
+      (sum, g) => sum + (g.testsSkipped ?? 0),
+      0,
+    );
+    const data = receipt(
+      mode,
+      findings,
+      gates,
+      flags.has("--strict"),
+      note,
+      skipped.length,
+    );
+    const reportPath = options.get("--report-full");
+    data.strict = flags.has("--strict");
+    if (packageCoverage && !packageCoverage.complete) data.incomplete = true;
+    if (totalSkippedTests > 0) data.skipped = totalSkippedTests;
+    if (reportPath) data.report = basename(reportPath);
+
     return {
       configSource,
       packageCoverage,
       parseConfidence,
-      data: receipt(
-        mode,
-        findings,
-        gates,
-        flags.has("--strict"),
-        note,
-        skipped.length,
-      ),
+      evidenceFresh,
+      submodulesDetected: submodules,
+      data,
     };
   });
-  const { data, configSource, packageCoverage, parseConfidence } = result;
-  writeAudit(data, configSource, packageCoverage, parseConfidence);
-  report(data, scopeName, range.treeSha);
+
+  const v2Opts: SchemaV2Options = {
+    version: __VERSION__,
+    scope: scopeVal,
+    head,
+    strict: flags.has("--strict"),
+    evidenceFresh: result.evidenceFresh,
+    diffSha256,
+    workingTreeClean,
+    executionSource,
+    configSource: result.configSource,
+    baseSha: range.baseSha ?? null,
+    headSha: range.headSha ?? null,
+    treeSha: range.treeSha ?? null,
+    skipped,
+    submodulesDetected: result.submodulesDetected,
+    parseConfidence: result.parseConfidence,
+    packageCoverage: result.packageCoverage,
+  };
+  writeAudit(result.data, v2Opts);
+  report(result.data, scopeName, range.treeSha, v2Opts);
 }
 main().catch((e) => {
   if (!head && flags.has("--json")) {

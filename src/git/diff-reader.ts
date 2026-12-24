@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { parse } from "./hunk-parser";
+import { batchReadObjects } from "./batch";
 import { markers } from "../adapters/marker-injector";
 import { lexer } from "../scanner/prefilter";
 import { source, protectedPath, configuration } from "../scanner/registry";
@@ -10,7 +11,6 @@ import {
   noopChanges,
   verdictConfigWeakened,
 } from "../scanner/rules/anti-tamper";
-import { openSync, readSync, closeSync } from "node:fs";
 import type { Line } from "../types";
 import type { FileContext } from "../scanner";
 
@@ -22,6 +22,7 @@ export type AddedFileMeta = {
 };
 
 const ARCHIVE_RE = /\.(?:zip|tar|tgz|gz|bz2|xz|7z|rar)$/i;
+const max = 1024 * 1024;
 
 export function git(...args: string[]) {
   return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
@@ -30,47 +31,32 @@ export function git(...args: string[]) {
     stdio: ["ignore", "pipe", "pipe"],
   });
 }
-const max = 1024 * 1024;
-function fileMeta(path: string, rev: string | null): { size?: number; isBinary: boolean } {
+
+function readWorktree(path: string): {
+  exists: boolean;
+  size: number;
+  text?: string;
+  isBinary: boolean;
+} {
   try {
-    if (rev === null) {
-      const stat = lstatSync(path);
-      if (!stat.isFile()) return { isBinary: false };
-      const buf = Buffer.alloc(Math.min(8192, stat.size));
-      if (buf.length > 0) {
-        const fd = openSync(path, "r");
-        try {
-          readSync(fd, buf, 0, buf.length, 0);
-        } finally {
-          closeSync(fd);
-        }
-      }
-      return { size: stat.size, isBinary: buf.includes(0) };
-    }
-    const spec = rev + ":" + path;
-    const size = Number(git("cat-file", "-s", spec));
-    if (size === 0) return { size, isBinary: false };
-    const head = execFileSync("git", ["-c", "core.quotePath=false", "cat-file", "blob", spec], {
-      maxBuffer: Math.min(Math.max(size + 64, 8192), 32 * 1024 * 1024),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    return { size, isBinary: head.subarray(0, 8192).includes(0) };
-  } catch {
-    return { isBinary: false };
-  }
-}
-function read(path: string, rev: string | null) {
-  if (rev === null) {
     const stat = lstatSync(path);
-    if (!stat.isFile()) return undefined;
-    if (stat.size > max) return undefined;
-    return readFileSync(path, "utf8");
+    if (!stat.isFile()) return { exists: true, size: stat.size, isBinary: false };
+    const buf = readFileSync(path);
+    const isBinary = buf.subarray(0, 8192).includes(0);
+    if (stat.size > max || isBinary) {
+      return { exists: true, size: stat.size, isBinary };
+    }
+    return {
+      exists: true,
+      size: stat.size,
+      text: buf.toString("utf8"),
+      isBinary: false,
+    };
+  } catch {
+    return { exists: false, size: 0, isBinary: false };
   }
-  const spec = rev + ":" + path;
-  return Number(git("cat-file", "-s", spec)) > max
-    ? undefined
-    : git("cat-file", "blob", spec);
 }
+
 function managedBlock(s: string) {
   try {
     return { valid: true, block: markers(s).block.replaceAll("\r\n", "\n") };
@@ -78,6 +64,7 @@ function managedBlock(s: string) {
     return { valid: false, block: String(error) };
   }
 }
+
 function annotate(rows: Line[], body: string, file: string, added: boolean) {
   const unchanged: Line[] = [];
   if (!source.test(file)) return unchanged;
@@ -94,10 +81,19 @@ function annotate(rows: Line[], body: string, file: string, added: boolean) {
   }
   return unchanged;
 }
-export function changes(
-  snippet: string,
-  range?: import("./scope").Scope,
-) {
+
+type ChangeItem = {
+  old: string;
+  file: string;
+  kind: string;
+  stage: boolean;
+  untracked: boolean;
+  beforeRev: string;
+  afterRev: string | null;
+  relevant: boolean;
+};
+
+export function changes(snippet: string, range?: import("./scope").Scope) {
   const revisions = (stage: boolean) =>
     range?.start
       ? [range.start, range.headSha!]
@@ -106,32 +102,153 @@ export function changes(
         : stage
           ? ["--cached"]
           : [];
-  const hash = createHash("sha256");
-  const sets: Line[][] = [],
-    skipped: string[] = [];
+  const docs = /^(AGENTS|CLAUDE)\.md$/;
+  const scoped = range?.start || range?.treeSha;
+  const items: ChangeItem[] = [];
   const changedFilesSet = new Set<string>();
-  const fileContexts = new Map<string, FileContext>();
-  const addedFileMetaMap = new Map<string, AddedFileMeta>();
-  let changed = false,
-    total = 0;
-  function inspect(
-    old: string,
-    file: string,
-    kind: string,
-    stage: boolean,
-    untracked = false,
-  ) {
-    changedFilesSet.add(file);
-    if (old && old !== file) changedFilesSet.add(old);
+  const batchSpecs: string[] = [];
+
+  for (const stage of scoped ? [true] : [true, false]) {
+    const paths = git(
+      "diff",
+      ...revisions(stage),
+      "-M",
+      "--name-status",
+      "-z",
+    ).split("\0");
+    const beforeRev =
+      range?.start ?? (stage ? (range?.headSha ?? "HEAD") : "");
     const afterRev = range?.start
       ? range.headSha!
       : (range?.treeSha ?? (stage ? "" : null));
+    for (let i = 0; paths[i];) {
+      const kind = paths[i++][0],
+        old = paths[i++],
+        file = kind === "R" ? paths[i++] : old;
+      if (kind === "U") throw Error("Unresolved merge: " + file);
+      changedFilesSet.add(file);
+      if (old && old !== file) changedFilesSet.add(old);
+      const relevant = [old, file].some(
+        (p) =>
+          source.test(p) ||
+          configuration.test(p) ||
+          protectedPath.test(p) ||
+          docs.test(p),
+      );
+      items.push({
+        old,
+        file,
+        kind,
+        stage,
+        untracked: false,
+        beforeRev,
+        afterRev,
+        relevant,
+      });
+      if (relevant && kind !== "A") batchSpecs.push(beforeRev + ":" + old);
+      if (afterRev !== null && kind !== "D" && (relevant || (kind === "A" && !ARCHIVE_RE.test(file) && !source.test(file)))) {
+        batchSpecs.push(afterRev + ":" + file);
+      }
+    }
+  }
+  if (!scoped) {
+    for (const file of git(
+      "ls-files",
+      "--others",
+      "--exclude-standard",
+      "-z",
+    ).split("\0")) {
+      if (!file) continue;
+      changedFilesSet.add(file);
+      const relevant =
+        source.test(file) ||
+        configuration.test(file) ||
+        protectedPath.test(file) ||
+        docs.test(file);
+      items.push({
+        old: file,
+        file,
+        kind: "A",
+        stage: false,
+        untracked: true,
+        beforeRev: "",
+        afterRev: null,
+        relevant,
+      });
+    }
+  }
+
+  // Batch fetch all needed Git objects in at most two git cat-file processes.
+  const objects = batchReadObjects(batchSpecs, max);
+
+  // Batch parse unified diffs once per stage instead of spawning git diff per file.
+  const stageDiffs = new Map<boolean, Map<string, Line[]>>();
+  for (const stage of scoped ? [true] : [true, false]) {
+    if (!items.some((it) => it.stage === stage && !it.untracked && it.relevant))
+      continue;
+    const rawDiff = git(
+      "--literal-pathspecs",
+      "diff",
+      ...revisions(stage),
+      "-M",
+      "-U0",
+      "--no-color",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--src-prefix=a/",
+      "--dst-prefix=b/",
+    );
+    const parsed = parse(rawDiff);
+    const byFile = new Map<string, Line[]>();
+    for (const row of parsed) {
+      let arr = byFile.get(row.file);
+      if (!arr) {
+        arr = [];
+        byFile.set(row.file, arr);
+      }
+      arr.push(row);
+    }
+    // Also index removed lines under any rename target file so both old & new stay grouped.
+    stageDiffs.set(stage, byFile);
+  }
+
+  const hash = createHash("sha256");
+  const sets: Line[][] = [];
+  const skipped: string[] = [];
+  const fileContexts = new Map<string, FileContext>();
+  const addedFileMetaMap = new Map<string, AddedFileMeta>();
+  let changed = false;
+  let total = 0;
+
+  const readObj = (
+    path: string,
+    rev: string | null,
+  ): { text?: string; size?: number; isBinary: boolean } => {
+    if (rev === null) {
+      const wt = readWorktree(path);
+      return { text: wt.text, size: wt.exists ? wt.size : undefined, isBinary: wt.isBinary };
+    }
+    const obj = objects.get(rev + ":" + path);
+    if (!obj || !obj.exists) return { text: undefined, isBinary: false };
+    if (!obj.data || obj.size > max) {
+      return { text: undefined, size: obj.size, isBinary: true };
+    }
+    const isBinary = obj.data.subarray(0, 8192).includes(0);
+    return {
+      text: isBinary ? undefined : obj.data.toString("utf8"),
+      size: obj.size,
+      isBinary,
+    };
+  };
+
+  for (const it of items) {
+    const { old, file, kind, stage, untracked, beforeRev, afterRev, relevant } =
+      it;
     if (kind === "A") {
-      const isArchive = ARCHIVE_RE.test(file);
-      if (isArchive) {
+      if (ARCHIVE_RE.test(file)) {
         addedFileMetaMap.set(file, { file, isArchive: true, isBinary: true });
       } else if (!source.test(file)) {
-        const meta = fileMeta(file, afterRev);
+        const meta = readObj(file, afterRev);
         if (meta.isBinary) {
           addedFileMetaMap.set(file, {
             file,
@@ -142,31 +259,16 @@ export function changes(
         }
       }
     }
-    const docs = /^(AGENTS|CLAUDE)\.md$/;
-    if (
-      ![old, file].some(
-        (p) =>
-          source.test(p) ||
-          configuration.test(p) ||
-          protectedPath.test(p) ||
-          docs.test(p),
-      )
-    )
-      return;
+    if (!relevant) continue;
     changed ||= source.test(old) || source.test(file);
-    const before =
-      kind === "A"
-        ? ""
-        : read(old, range?.start ?? (stage ? (range?.headSha ?? "HEAD") : ""));
-    const after =
-      kind === "D"
-        ? ""
-        : read(
-            file,
-            range?.start
-              ? range.headSha!
-              : (range?.treeSha ?? (stage ? "" : null)),
-          );
+
+    const beforeRes =
+      kind === "A" ? { text: "", isBinary: false } : readObj(old, beforeRev);
+    const afterRes =
+      kind === "D" ? { text: "", isBinary: false } : readObj(file, afterRev);
+    const before = beforeRes.text;
+    const after = afterRes.text;
+
     hash.update(JSON.stringify([stage, old, file, kind, before, after]));
     const synthetic = (path: string, added: boolean): Line => ({
       file: path,
@@ -187,7 +289,7 @@ export function changes(
     ) {
       skipped.push(file);
       if (protectedPath.test(file)) sets.push([synthetic(file, true)]);
-      return;
+      continue;
     }
     if (docs.test(old) || docs.test(file)) {
       const prior = managedBlock(docs.test(old) ? before : ""),
@@ -207,34 +309,27 @@ export function changes(
           .split("\n").length;
         sets.push([line]);
       }
-      if (docs.test(file) && !source.test(old)) return;
+      if (docs.test(file) && !source.test(old)) continue;
     }
     if (before === after && old !== file) {
       if (protectedPath.test(file)) sets.push([synthetic(file, true)]);
-      return;
+      continue;
     }
-    const rows: Line[] = untracked
-      ? after
-          .split(/\r?\n/)
-          .map((text, i) => ({ file, text, line: i + 1, added: true }))
-      : parse(
-          git(
-            "--literal-pathspecs",
-            "diff",
-            ...revisions(stage),
-            "-M",
-            "-U0",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--",
-            ...new Set([old, file]),
-          ),
-        );
+
+    let rows: Line[];
+    if (untracked) {
+      rows = after
+        .split(/\r?\n/)
+        .map((text, i) => ({ file, text, line: i + 1, added: true }));
+    } else {
+      const byFile = stageDiffs.get(stage);
+      const aRows = byFile?.get(file) ?? [];
+      const bRows = old !== file ? (byFile?.get(old) ?? []) : [];
+      rows = [...bRows, ...aRows].map((r) => ({ ...r }));
+    }
     if (!rows.length && protectedPath.test(file))
       rows.push(synthetic(file, true));
+
     // Align the unchanged lines left after removing both sides of the diff.
     // Editing a delimiter can turn an unchanged example into executable code.
     const previous = annotate(rows, before, old, false);
@@ -286,31 +381,7 @@ export function changes(
     }
     sets.push(rows);
   }
-  const scoped = range?.start || range?.treeSha;
-  for (const stage of scoped ? [true] : [true, false]) {
-    const paths = git(
-      "diff",
-      ...revisions(stage),
-      "-M",
-      "--name-status",
-      "-z",
-    ).split("\0");
-    for (let i = 0; paths[i];) {
-      const kind = paths[i++][0],
-        old = paths[i++],
-        file = kind === "R" ? paths[i++] : old;
-      if (kind === "U") throw Error("Unresolved merge: " + file);
-      inspect(old, file, kind, stage);
-    }
-  }
-  if (!scoped)
-    for (const file of git(
-      "ls-files",
-      "--others",
-      "--exclude-standard",
-      "-z",
-    ).split("\0"))
-      if (file) inspect(file, file, "A", false, true);
+
   return {
     sets,
     skipped,

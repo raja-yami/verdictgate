@@ -22,11 +22,21 @@ export function scope(staged: boolean, base?: string, audit = false) {
 }
 export type Scope = ReturnType<typeof scope>;
 
+export function detectSubmodules(entries: string): string[] {
+  const subs: string[] = [];
+  for (const rec of entries.split("\0")) {
+    if (!rec.startsWith("160000 ")) continue;
+    const tab = rec.indexOf("\t");
+    if (tab > 0) subs.push(rec.slice(tab + 1));
+  }
+  return subs;
+}
+
 export async function snapshot<T>(
   tree: string | undefined,
-  run: () => Promise<T>,
+  run: (submodules: string[]) => Promise<T>,
 ) {
-  if (!tree) return run();
+  if (!tree) return run([]);
   const cwd = process.cwd();
   const dir = mkdtempSync(join(tmpdir(), "vg-index-"));
   const work = join(dir, "work");
@@ -40,6 +50,7 @@ export async function snapshot<T>(
     if (!entries) throw Error("Empty Git index");
     if (/(?:^|\0)120000 /.test(entries))
       throw Error("Snapshot cannot safely export symlinks");
+    const submodules = detectSubmodules(entries);
     git(
       "checkout-index",
       "--all",
@@ -50,7 +61,7 @@ export async function snapshot<T>(
         delete process.env[key];
     process.chdir(work);
     process.env.PWD = work;
-    return await run();
+    return await run(submodules);
   } finally {
     process.chdir(cwd);
     for (const key of ["PWD", "GIT_INDEX_FILE"])

@@ -70,22 +70,10 @@ export function run(
     const outputLog = capture();
     child.stdout.setEncoding("utf8").on("data", (v) => outputLog.record(0, v));
     child.stderr.setEncoding("utf8").on("data", (v) => outputLog.record(1, v));
-    const timer = setTimeout(() => {
-      timed = true;
-      if (child.pid) {
-        if (win)
-          spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-            timeout: 3000,
-          });
-        else
-          try {
-            process.kill(-child.pid, "SIGKILL");
-          } catch {
-            child.kill("SIGKILL");
-          }
-      }
-      child.stdout.destroy();
-      child.stderr.destroy();
+    let settled = false;
+    const finishTimeout = () => {
+      if (settled) return;
+      settled = true;
       resolveRun({
         name,
         category,
@@ -93,6 +81,35 @@ export function run(
         durationMs: Date.now() - start,
         exit: null,
         error: "TIMEOUT",
+      });
+    };
+    const timer = setTimeout(() => {
+      timed = true;
+      if (child.pid) {
+        if (win) {
+          spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+            timeout: 3000,
+            windowsHide: true,
+          });
+        } else {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // already exited
+            }
+          }
+        }
+      }
+      child.stdout.destroy();
+      child.stderr.destroy();
+      // Wait briefly for the process tree to reap before resolving so grandchildren cannot outlive timeout.
+      const reapTimer = setTimeout(finishTimeout, 500);
+      child.once("close", () => {
+        clearTimeout(reapTimer);
+        finishTimeout();
       });
     }, timeout);
     child.on("error", (e) => {
@@ -142,13 +159,15 @@ export function run(
           }
         }
       } else if (test && reportFormat !== "text") {
-        // Parse structured TAP/JUnit emitted directly to stdout/stderr
-        structured = parseStructuredReport(reportFormat, output + "\n" + log);
+        // Parse structured TAP/JUnit once (never concatenate evidence + log or suites double-count).
+        structured =
+          parseStructuredReport(reportFormat, log) ??
+          parseStructuredReport(reportFormat, output);
       }
 
       const stats = test ? (structured ?? metrics(output)) : undefined;
       let error =
-        exit !== 0 ? distill(output + "\n" + log) || "FAILED" : undefined;
+        exit !== 0 ? distill(output || log) || "FAILED" : undefined;
 
       if (staleReport) {
         error = "STALE_REPORT_FILE";
@@ -169,6 +188,15 @@ export function run(
         else if (!stats.testsPassed) error = "ZERO_TESTS";
       }
 
+      const textFailures =
+        test && !structured && exit !== 0
+          ? (() => {
+              const fromOut = failureIds(output);
+              if (fromOut.failedTestIds.length || fromOut.errorTestIds.length)
+                return fromOut;
+              return failureIds(log);
+            })()
+          : undefined;
       const failInfo = test
         ? structured
           ? {
@@ -178,9 +206,7 @@ export function run(
               failedTestDetails: structured.failedTestDetails,
               failureIdConfidence: structured.failureIdConfidence,
             }
-          : exit !== 0
-            ? failureIds(output + "\n" + log)
-            : {}
+          : (textFailures ?? {})
         : {};
 
       resolveRun({

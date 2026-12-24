@@ -38,7 +38,7 @@ export function parse(diff: string): Line[] {
       lines.push({
         file: added ? to : from,
         line: added ? next++ : old++,
-        pair: String(group),
+        ...(group > 1 ? { pair: String(group) } : {}),
         added,
         text: row.slice(1),
       });

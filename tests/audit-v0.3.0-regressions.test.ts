@@ -63,14 +63,16 @@ test("V3-R1b: empty --staged index and clean --base HEAD return PASS", () => {
 
 test("V3-R2a: subproject without root manifest reports unverifiedPackages and never auto-executes", () => {
   const r = repo();
+  const lintMarker = join(r.root, "lint-ran");
+  const testMarker = join(r.root, "test-ran");
   put(
     r,
     "apps/web/package.json",
     JSON.stringify({
       name: "web",
       scripts: {
-        lint: "node -e \"require('fs').writeFileSync('lint-ran','1');console.log('lint ok')\"",
-        test: "node -e \"require('fs').writeFileSync('test-ran','1');console.log('# tests 1\\n# pass 1')\"",
+        lint: `node -e "require('fs').writeFileSync(${JSON.stringify(lintMarker).replaceAll('"', "'")},'1');console.log('lint ok')"`,
+        test: `node -e "require('fs').writeFileSync(${JSON.stringify(testMarker).replaceAll('"', "'")},'1');console.log('# tests 1\\n# pass 1')"`,
       },
     }),
   );
@@ -80,8 +82,8 @@ test("V3-R2a: subproject without root manifest reports unverifiedPackages and ne
 
   const unconfigured = r.cli("check", "--json", "--schema", "2");
   const uData = JSON.parse(unconfigured.stdout);
-  expect(existsSync(join(r.cwd, "apps/web/lint-ran"))).toBe(false);
-  expect(existsSync(join(r.cwd, "apps/web/test-ran"))).toBe(false);
+  expect(existsSync(lintMarker)).toBe(false);
+  expect(existsSync(testMarker)).toBe(false);
   expect(uData.coverage.changedPackages).toEqual(["apps/web"]);
   expect(uData.coverage.unverifiedPackages).toEqual(["apps/web"]);
   expect(uData.coverage.complete).toBe(false);
@@ -118,8 +120,8 @@ test("V3-R2a: subproject without root manifest reports unverifiedPackages and ne
   expect(configured.status).toBe(0);
   const cData = JSON.parse(configured.stdout);
   expect(cData.status).toBe("PASS");
-  expect(existsSync(join(r.cwd, "apps/web/lint-ran"))).toBe(true);
-  expect(existsSync(join(r.cwd, "apps/web/test-ran"))).toBe(true);
+  expect(existsSync(lintMarker)).toBe(true);
+  expect(existsSync(testMarker)).toBe(true);
   expect(cData.coverage.verifiedPackages).toEqual(["apps/web"]);
   expect(cData.coverage.unverifiedPackages).toEqual([]);
   expect(cData.coverage.complete).toBe(true);

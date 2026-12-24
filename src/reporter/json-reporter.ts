@@ -21,6 +21,10 @@ export function json(input: Receipt) {
   const activeFindings = r.findings.filter((f) => f.severity !== "waived");
   const out: Receipt = {
     ...r,
+    ...(r.strict ? { strict: true } : { strict: undefined }),
+    ...(r.incomplete ? { incomplete: true } : { incomplete: undefined }),
+    ...(r.skipped && r.skipped > 0 ? { skipped: r.skipped } : { skipped: undefined }),
+    ...(r.report ? { report: clip(r.report, 64) } : { report: undefined }),
     findings: [],
     gates: [],
     omitted: r.omitted + activeFindings.length + r.gates.length,

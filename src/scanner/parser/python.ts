@@ -178,33 +178,43 @@ export function parsePython(src: string): ParsedFile {
         sigEnd++;
         d += parenDelta(codeLines[sigEnd]);
       }
-      // Inspect indented body lines
-      let j = sigEnd + 1;
-      let hasMeaningful = false;
+      // Check for single-line suite after colon (e.g. `def test_add(self): self.assertEqual(2+2, 4)`)
+      const sigCode = codeLines[sigEnd];
+      const colonIdx = sigCode.lastIndexOf(":");
+      const inlineBody = colonIdx >= 0 ? sigCode.slice(colonIdx + 1).trim() : "";
+      let hasMeaningful =
+        inlineBody.length > 0 &&
+        inlineBody !== "pass" &&
+        inlineBody !== "..." &&
+        inlineBody !== '""';
       let bodyEnd = sigEnd + 1;
-      while (j < rawLines.length) {
-        const raw = rawLines[j];
-        const t = raw.trim();
-        if (!t || t.startsWith("#")) {
+      if (!inlineBody) {
+        // Inspect indented body lines
+        let j = sigEnd + 1;
+        while (j < rawLines.length) {
+          const raw = rawLines[j];
+          const t = raw.trim();
+          if (!t || t.startsWith("#")) {
+            j++;
+            continue;
+          }
+          const indent = raw.match(/^\s*/)?.[0].length ?? 0;
+          if (indent <= baseIndent) break;
+          bodyEnd = j + 1;
+          const cTrim = codeLines[j].trim();
+          // pass, ..., or pure docstring literal count as empty
+          if (
+            cTrim === "pass" ||
+            cTrim === "..." ||
+            cTrim === '""' ||
+            cTrim === ""
+          ) {
+            j++;
+            continue;
+          }
+          hasMeaningful = true;
           j++;
-          continue;
         }
-        const indent = raw.match(/^\s*/)?.[0].length ?? 0;
-        if (indent <= baseIndent) break;
-        bodyEnd = j + 1;
-        const cTrim = codeLines[j].trim();
-        // pass, ..., or pure docstring literal count as empty
-        if (
-          cTrim === "pass" ||
-          cTrim === "..." ||
-          cTrim === '""' ||
-          cTrim === ""
-        ) {
-          j++;
-          continue;
-        }
-        hasMeaningful = true;
-        j++;
       }
       tests.push({
         line: lineNo,

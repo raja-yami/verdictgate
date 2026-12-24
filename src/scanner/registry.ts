@@ -55,6 +55,12 @@ const rules = [
     "Baseline tests from manifest did not run",
     /.*/,
   ),
+  entry(
+    "STALE_EVIDENCE",
+    "block",
+    "Repository files changed during gate execution",
+    /.*/,
+  ),
   entry("CONFIG_WEAKENED", "block", "Verification weakened", configuration),
   entry(
     "VERDICTGATE_TAMPERED",
