@@ -37,6 +37,18 @@ const rules = [
     "Required gate category was not executed",
     /.*/,
   ),
+  entry(
+    "EMPTY_TEST_BODY",
+    "warn",
+    "Newly added test has an empty body",
+    source,
+  ),
+  entry(
+    "LARGE_BINARY_OR_ARCHIVE",
+    "warn",
+    "New archive or oversized binary file added",
+    /.*/,
+  ),
   entry("CONFIG_WEAKENED", "block", "Verification weakened", configuration),
   entry(
     "VERDICTGATE_TAMPERED",

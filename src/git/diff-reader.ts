@@ -10,7 +10,19 @@ import {
   noopChanges,
   verdictConfigWeakened,
 } from "../scanner/rules/anti-tamper";
+import { openSync, readSync, closeSync } from "node:fs";
 import type { Line } from "../types";
+import type { FileContext } from "../scanner";
+
+export type AddedFileMeta = {
+  file: string;
+  size?: number;
+  isArchive: boolean;
+  isBinary: boolean;
+};
+
+const ARCHIVE_RE = /\.(?:zip|tar|tgz|gz|bz2|xz|7z|rar)$/i;
+
 export function git(...args: string[]) {
   return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
     encoding: "utf8",
@@ -19,6 +31,34 @@ export function git(...args: string[]) {
   });
 }
 const max = 1024 * 1024;
+function fileMeta(path: string, rev: string | null): { size?: number; isBinary: boolean } {
+  try {
+    if (rev === null) {
+      const stat = lstatSync(path);
+      if (!stat.isFile()) return { isBinary: false };
+      const buf = Buffer.alloc(Math.min(8192, stat.size));
+      if (buf.length > 0) {
+        const fd = openSync(path, "r");
+        try {
+          readSync(fd, buf, 0, buf.length, 0);
+        } finally {
+          closeSync(fd);
+        }
+      }
+      return { size: stat.size, isBinary: buf.includes(0) };
+    }
+    const spec = rev + ":" + path;
+    const size = Number(git("cat-file", "-s", spec));
+    if (size === 0) return { size, isBinary: false };
+    const head = execFileSync("git", ["-c", "core.quotePath=false", "cat-file", "blob", spec], {
+      maxBuffer: Math.min(Math.max(size + 64, 8192), 32 * 1024 * 1024),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { size, isBinary: head.subarray(0, 8192).includes(0) };
+  } catch {
+    return { isBinary: false };
+  }
+}
 function read(path: string, rev: string | null) {
   if (rev === null) {
     const stat = lstatSync(path);
@@ -54,7 +94,10 @@ function annotate(rows: Line[], body: string, file: string, added: boolean) {
   }
   return unchanged;
 }
-export function changes(snippet: string, range?: import("./scope").Scope) {
+export function changes(
+  snippet: string,
+  range?: import("./scope").Scope,
+) {
   const revisions = (stage: boolean) =>
     range?.start
       ? [range.start, range.headSha!]
@@ -67,6 +110,8 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
   const sets: Line[][] = [],
     skipped: string[] = [];
   const changedFilesSet = new Set<string>();
+  const fileContexts = new Map<string, FileContext>();
+  const addedFileMetaMap = new Map<string, AddedFileMeta>();
   let changed = false,
     total = 0;
   function inspect(
@@ -78,6 +123,25 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
   ) {
     changedFilesSet.add(file);
     if (old && old !== file) changedFilesSet.add(old);
+    const afterRev = range?.start
+      ? range.headSha!
+      : (range?.treeSha ?? (stage ? "" : null));
+    if (kind === "A") {
+      const isArchive = ARCHIVE_RE.test(file);
+      if (isArchive) {
+        addedFileMetaMap.set(file, { file, isArchive: true, isBinary: true });
+      } else if (!source.test(file)) {
+        const meta = fileMeta(file, afterRev);
+        if (meta.isBinary) {
+          addedFileMetaMap.set(file, {
+            file,
+            size: meta.size,
+            isArchive: false,
+            isBinary: true,
+          });
+        }
+      }
+    }
     const docs = /^(AGENTS|CLAUDE)\.md$/;
     if (
       ![old, file].some(
@@ -183,7 +247,8 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
         if (b.code?.trim()) rows.push(b);
       }
     }
-    const declaration = /\b(?:test|it)\s*\(|\bdef\s+test_\w+\s*\(/;
+    const declaration =
+      /\b(?:test|it)(?:\.(?:skip|only|todo|fixme))?\s*\(|\bdef\s+test_\w+\s*\(/;
     if (
       source.test(old) &&
       !current.some((r) => declaration.test(r.code ?? "")) &&
@@ -214,6 +279,10 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
       const keys = noopChanges(before, after);
       for (const row of rows) row.weakened = false;
       for (const key of keys) markWeak('"' + key + '"');
+    }
+    if (source.test(file)) {
+      const prev = fileContexts.get(file);
+      fileContexts.set(file, { before: prev ? prev.before : before, after });
     }
     sets.push(rows);
   }
@@ -247,6 +316,10 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
     skipped,
     changed,
     changedFiles: [...changedFilesSet].sort(),
+    fileContexts,
+    addedFileMeta: [...addedFileMetaMap.values()].sort((a, b) =>
+      a.file.localeCompare(b.file),
+    ),
     diffSha256: hash.digest("hex"),
   };
 }

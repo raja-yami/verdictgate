@@ -1,4 +1,4 @@
-import type { Line, Rule, CheatFinding, Waiver } from "../types";
+import type { Line, Rule, CheatFinding, Waiver, Config } from "../types";
 import { analyze } from "./rules/assertions";
 import { lexer } from "./prefilter";
 import { skip, assertion } from "./rules/test-integrity";
@@ -14,6 +14,19 @@ import {
 } from "./registry";
 import { weakened } from "./rules/anti-tamper";
 import { matchGlob } from "./glob";
+import { markReformattedLines } from "./diff-normalize";
+import { parseJsTs } from "./parser/js-ts";
+import { parsePython } from "./parser/python";
+import type { ParseConfidence, ParsedFile } from "./parser/types";
+
+export type FileContext = { before: string; after: string };
+export type ScanOptions = {
+  fileContexts?: Map<string, FileContext>;
+  rules?: Config["rules"];
+};
+
+const IMPORT_LINE_RE =
+  /^\s*(?:import\b|export\s+(?:type\b|\{[^}]*\}\s+from\b)|from\s+\S+\s+import\b)/;
 
 export function applyWaivers(
   findings: CheatFinding[],
@@ -52,18 +65,51 @@ export function applyWaivers(
   return [...mapped, ...expired];
 }
 
-export function scan(
+function parseSource(file: string, body: string): ParsedFile {
+  return /\.pyi?$/i.test(file) ? parsePython(body) : parseJsTs(body);
+}
+
+export function scanWithMeta(
   lines: Line[],
   allow: string[] = [],
   allowedLintDisables: string[] = [],
-) {
+  opts?: ScanOptions,
+): { findings: CheatFinding[]; parseConfidence: ParseConfidence } {
   const results: CheatFinding[] = [];
+  let parseConfidence: ParseConfidence = "structural";
   const filters = new Map<string, ReturnType<typeof lexer>>();
   const rows = lines.map((l) => {
     const key = l.file + ":" + l.added;
     if (!filters.has(key)) filters.set(key, lexer(/\.pyi?$/.test(l.file)));
     return { ...filters.get(key)!(l.text), ...l };
   });
+
+  // Mark lines that are pure EOL / whitespace / indentation reformatting within the same hunk.
+  markReformattedLines(rows);
+
+  // Structural parse cache per file when full file contexts are provided.
+  const parsedBefore = new Map<string, ParsedFile>();
+  const parsedAfter = new Map<string, ParsedFile>();
+  const structuralFiles = new Set<string>();
+  const fileContexts = opts?.fileContexts;
+  if (fileContexts) {
+    const filesInRows = new Set(rows.map((r) => r.file));
+    for (const file of filesInRows) {
+      if (!source.test(file)) continue;
+      const ctx = fileContexts.get(file);
+      if (!ctx) continue;
+      const bp = parseSource(file, ctx.before);
+      const ap = parseSource(file, ctx.after);
+      parsedBefore.set(file, bp);
+      parsedAfter.set(file, ap);
+      if (bp.confidence === "structural" && ap.confidence === "structural") {
+        structuralFiles.add(file);
+      } else {
+        parseConfidence = "heuristic";
+      }
+    }
+  }
+
   // Strings were replaced by the lexer, so only code semicolons split statements.
   const statements = rows.flatMap((r) => {
     if (
@@ -85,12 +131,33 @@ export function scan(
       };
     });
   });
-  const checks = analyze(
-    statements.filter((r) => source.test(r.file) && assertion.test(r.code)),
+
+  const isImportLine = (r: { file: string; line: number; added: boolean; code: string }) => {
+    if (IMPORT_LINE_RE.test(r.code)) return true;
+    const p = r.added ? parsedAfter.get(r.file) : parsedBefore.get(r.file);
+    return !!p?.importLines.has(r.line);
+  };
+
+  // Determine files where structural assertion count is intact (no net assertion removal).
+  const assertionsIntactFiles = new Set<string>();
+  for (const file of structuralFiles) {
+    const bp = parsedBefore.get(file)!;
+    const ap = parsedAfter.get(file)!;
+    if (ap.assertions.length >= bp.assertions.length) {
+      assertionsIntactFiles.add(file);
+    }
+  }
+
+  const assertionCandidates = statements.filter(
+    (r) =>
+      source.test(r.file) &&
+      assertion.test(r.code) &&
+      !isImportLine(r) &&
+      !r.reformatted,
   );
-  let replacements = statements.filter(
-    (r) => r.added && source.test(r.file) && assertion.test(r.code),
-  ).length;
+  const checks = analyze(assertionCandidates);
+  let replacements = assertionCandidates.filter((r) => r.added).length;
+
   const configs = rows.filter((r) => configuration.test(r.file));
   const plus = configs
     .filter((r) => r.added)
@@ -100,12 +167,37 @@ export function scan(
     .filter((r) => !r.added)
     .map((r) => r.text)
     .join("");
+
+  const pushFinding = (f: CheatFinding) => {
+    const override = opts?.rules?.[f.rule];
+    if (override === "off" && !nonWaivableRules.has(f.rule)) return;
+    if (
+      (override === "block" || override === "warn") &&
+      !nonWaivableRules.has(f.rule)
+    ) {
+      results.push({ ...f, severity: override });
+      return;
+    }
+    results.push(f);
+  };
+
+  const addedLinesByFile = new Map<string, Set<number>>();
+  for (const r of rows) {
+    if (!r.added) continue;
+    let set = addedLinesByFile.get(r.file);
+    if (!set) {
+      set = new Set<number>();
+      addedLinesByFile.set(r.file, set);
+    }
+    set.add(r.line);
+  }
+
   for (const [i, r] of statements.entries()) {
     const { file, line, added, text, code, comment } = r;
-    const flag = (rule: Rule) => {
+    const flag = (rule: Rule, message?: string) => {
       const def = registry[rule];
       if (def.scope.test(file))
-        results.push({ file, line, rule, severity: def.severity });
+        pushFinding({ file, line, rule, severity: def.severity, message });
     };
     if (
       protectedPath.test(file) ||
@@ -122,13 +214,20 @@ export function scan(
       flag("CONFIG_WEAKENED");
     if (!source.test(file)) continue;
     if (!added) {
-      if ((assertion.test(code) && replacements-- <= 0) || r.removedCase)
+      if (r.reformatted) continue;
+      if (isImportLine(r)) continue;
+      const structurallyIntact = assertionsIntactFiles.has(file);
+      if (
+        (!structurallyIntact && assertion.test(code) && replacements-- <= 0) ||
+        r.removedCase
+      )
         flag("ASSERTION_REMOVED");
       continue;
     }
+    if (r.reformatted) continue;
     const hits = checks.get(r) ?? [];
     for (const check of hits)
-      results.push({
+      pushFinding({
         file,
         line,
         ...check,
@@ -151,12 +250,14 @@ export function scan(
     if (skip.test(code)) flag("TEST_SKIPPED");
     if (/\b(catch|except)\b/.test(code)) {
       let block = code;
+      let anyFresh = !r.reformatted;
       for (let j = i + 1; j < Math.min(i + 6, statements.length); j++) {
         const n = statements[j];
         if (!n.added || n.file !== file || n.line !== line + j - i) break;
         block += " " + n.code;
+        if (!n.reformatted) anyFresh = true;
       }
-      if (hidden.test(block)) flag("EMPTY_CATCH");
+      if (anyFresh && hidden.test(block)) flag("EMPTY_CATCH");
     }
     const supRule = classifySuppression(comment, allowedLintDisables);
     if (supRule) flag(supRule);
@@ -171,5 +272,101 @@ export function scan(
     if (todo.test(comment)) flag("TODO_ADDED");
     if (debug.test(code)) flag("CONSOLE_DEBUG_LEFT");
   }
-  return results;
+
+  // Structural checks for EMPTY_TEST_BODY and multiline/cross-hunk assertion weakening
+  for (const file of structuralFiles) {
+    if (allow.some((p) => matchGlob(p, file))) continue;
+    const bp = parsedBefore.get(file)!;
+    const ap = parsedAfter.get(file)!;
+    const addedLines = addedLinesByFile.get(file);
+    if (!addedLines) continue;
+
+    // 1. EMPTY_TEST_BODY for newly added or newly emptied tests
+    const beforeEmptyNames = new Set(
+      bp.tests.filter((t) => t.emptyBody).map((t) => t.name),
+    );
+    for (const t of ap.tests) {
+      if (!t.emptyBody) continue;
+      if (beforeEmptyNames.has(t.name)) continue;
+      let touched = false;
+      for (let ln = t.line; ln <= t.endLine; ln++) {
+        if (addedLines.has(ln)) {
+          touched = true;
+          break;
+        }
+      }
+      if (touched) {
+        pushFinding({
+          file,
+          line: t.line,
+          rule: "EMPTY_TEST_BODY",
+          severity: registry.EMPTY_TEST_BODY.severity,
+          message: `Test "${t.name || "<anonymous>"}" has an empty body`,
+        });
+      }
+    }
+
+    // 2. Multiline / cross-hunk ASSERTION_WEAKENED & TRIVIAL_ASSERTION
+    const emittedTrivialLines = new Set(
+      results
+        .filter((f) => f.file === file && f.rule === "TRIVIAL_ASSERTION")
+        .map((f) => f.line),
+    );
+    const emittedWeakLines = new Set(
+      results
+        .filter((f) => f.file === file && f.rule === "ASSERTION_WEAKENED")
+        .map((f) => f.line),
+    );
+    const strongBeforeTargets = new Map<string, string>();
+    for (const a of bp.assertions) {
+      if (a.strength === "strong" && a.target)
+        strongBeforeTargets.set(a.target, a.raw);
+    }
+    const strongAfterTargets = new Set<string>();
+    for (const a of ap.assertions) {
+      if (a.strength === "strong" && a.target)
+        strongAfterTargets.add(a.target);
+    }
+    for (const a of ap.assertions) {
+      if (!addedLines.has(a.line)) continue;
+      if (a.trivial && !emittedTrivialLines.has(a.line)) {
+        emittedTrivialLines.add(a.line);
+        pushFinding({
+          file,
+          line: a.line,
+          rule: "TRIVIAL_ASSERTION",
+          severity: registry.TRIVIAL_ASSERTION.severity,
+        });
+      }
+      if (
+        a.strength === "shallow" &&
+        a.target &&
+        strongBeforeTargets.has(a.target) &&
+        !strongAfterTargets.has(a.target) &&
+        !emittedWeakLines.has(a.line)
+      ) {
+        emittedWeakLines.add(a.line);
+        pushFinding({
+          file,
+          line: a.line,
+          rule: "ASSERTION_WEAKENED",
+          severity: registry.ASSERTION_WEAKENED.severity,
+          message: "Value comparison replaced by presence or truthiness check",
+          before: strongBeforeTargets.get(a.target),
+          after: a.raw,
+        });
+      }
+    }
+  }
+
+  return { findings: results, parseConfidence };
+}
+
+export function scan(
+  lines: Line[],
+  allow: string[] = [],
+  allowedLintDisables: string[] = [],
+  opts?: ScanOptions,
+) {
+  return scanWithMeta(lines, allow, allowedLintDisables, opts).findings;
 }

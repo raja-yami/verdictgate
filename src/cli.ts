@@ -10,7 +10,8 @@ import { hookChanged } from "./adapters/hook-installer";
 import { receipt } from "./reporter/receipt";
 import { registry } from "./scanner/registry";
 declare const __VERSION__: string;
-import { applyWaivers, scan } from "./scanner";
+import { applyWaivers, scanWithMeta } from "./scanner";
+import { matchGlob } from "./scanner/glob";
 import { terminal } from "./reporter/terminal-reporter";
 import { json } from "./reporter/json-reporter";
 import type { Receipt, ExitCode, PackageCoverage } from "./types";
@@ -117,10 +118,15 @@ async function main() {
     : range.baseSha
       ? "base"
       : "working-tree";
-  const { sets, skipped, changed, changedFiles, diffSha256 } = changes(
-    template("agents-snippet.md"),
-    range,
-  );
+  const {
+    sets,
+    skipped,
+    changed,
+    changedFiles,
+    fileContexts,
+    addedFileMeta,
+    diffSha256,
+  } = changes(template("agents-snippet.md"), range);
   if (
     dirtyConfig &&
     !sets.some((rows) => rows.some((r) => r.file === ".verdictgate.json"))
@@ -131,6 +137,7 @@ async function main() {
     data: Receipt,
     configSource: string,
     packageCoverage?: PackageCoverage,
+    parseConfidence: "structural" | "heuristic" = "structural",
   ) => {
     const path = options.get("--report-full");
     if (!path) return;
@@ -156,6 +163,7 @@ async function main() {
       headSha: range.headSha ?? null,
       treeSha: range.treeSha ?? null,
       diffSha256,
+      parseConfidence,
       coverage: {
         evaluated: ["scanner", ...names],
         notEvaluated,
@@ -224,6 +232,7 @@ async function main() {
       unsafe && !external
         ? { allowlist: [], timeoutMs: 60000 }
         : config(external);
+    let parseConfidence: "structural" | "heuristic" = "structural";
     let findings = sets.flatMap((rows) => {
       const fresh = new Set<string>();
       for (const [file, name] of [
@@ -241,12 +250,38 @@ async function main() {
         )
           fresh.add(file);
       }
-      return scan(
+      const res = scanWithMeta(
         rows.filter((r) => !fresh.has(r.file)),
         settings.allowlist,
         settings.allowedLintDisables,
+        { fileContexts, rules: settings.rules },
       );
+      if (res.parseConfidence === "heuristic") parseConfidence = "heuristic";
+      return res.findings;
     });
+    const maxBinaryBytes = settings.hygiene?.maxBinaryBytes ?? 524288;
+    if (settings.rules?.LARGE_BINARY_OR_ARCHIVE !== "off") {
+      for (const meta of addedFileMeta) {
+        if (settings.allowlist.some((p) => matchGlob(p, meta.file))) continue;
+        const flagged =
+          meta.isArchive ||
+          (maxBinaryBytes > 0 && meta.isBinary && (meta.size ?? 0) > maxBinaryBytes);
+        if (!flagged) continue;
+        const sev =
+          settings.rules?.LARGE_BINARY_OR_ARCHIVE === "block"
+            ? "block"
+            : "warn";
+        findings.push({
+          file: meta.file,
+          line: 1,
+          rule: "LARGE_BINARY_OR_ARCHIVE",
+          severity: sev,
+          message: meta.isArchive
+            ? "Added archive file"
+            : `Added binary file (${meta.size} bytes) exceeds maxBinaryBytes (${maxBinaryBytes})`,
+        });
+      }
+    }
     if (hook)
       findings.push({
         file: ".git/hooks/pre-commit",
@@ -307,6 +342,7 @@ async function main() {
     return {
       configSource,
       packageCoverage,
+      parseConfidence,
       data: receipt(
         mode,
         findings,
@@ -317,8 +353,8 @@ async function main() {
       ),
     };
   });
-  const { data, configSource, packageCoverage } = result;
-  writeAudit(data, configSource, packageCoverage);
+  const { data, configSource, packageCoverage, parseConfidence } = result;
+  writeAudit(data, configSource, packageCoverage, parseConfidence);
   report(data, scopeName, range.treeSha);
 }
 main().catch((e) => {

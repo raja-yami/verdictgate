@@ -146,7 +146,19 @@ const allowedKeys = [
   "gates",
   "requiredGates",
   "coverage",
+  "rules",
+  "hygiene",
 ];
+
+function validateRules(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!(k in registry)) return false;
+    if (v !== "block" && v !== "warn" && v !== "off") return false;
+    if (v === "off" && nonWaivableRules.has(k)) return false;
+  }
+  return true;
+}
 
 export function config(external?: string): Config {
   const path = external ?? ".verdictgate.json";
@@ -212,7 +224,20 @@ export function config(external?: string): Config {
         ) ||
         ("requireChangedPackages" in result.coverage &&
           result.coverage.requireChangedPackages !== undefined &&
-          typeof result.coverage.requireChangedPackages !== "boolean")))
+          typeof result.coverage.requireChangedPackages !== "boolean"))) ||
+    ("rules" in result &&
+      result.rules !== undefined &&
+      !validateRules(result.rules)) ||
+    ("hygiene" in result &&
+      result.hygiene !== undefined &&
+      (!result.hygiene ||
+        typeof result.hygiene !== "object" ||
+        Array.isArray(result.hygiene) ||
+        Object.keys(result.hygiene).some((k) => k !== "maxBinaryBytes") ||
+        ("maxBinaryBytes" in result.hygiene &&
+          result.hygiene.maxBinaryBytes !== undefined &&
+          (!Number.isInteger(result.hygiene.maxBinaryBytes) ||
+            result.hygiene.maxBinaryBytes < 0))))
   )
     throw Error("Invalid " + path);
   return result;
