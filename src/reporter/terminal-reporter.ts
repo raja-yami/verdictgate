@@ -21,18 +21,20 @@ export function terminal(
   );
   const rows = [
     ...new Set(
-      r.findings.map(
-        (f) =>
-          f.rule +
-          " " +
-          (f.file.length > 120
-            ? f.file.slice(0, 38) + "..." + f.file.slice(-79)
-            : f.file) +
-          ":" +
-          f.line +
-          " " +
-          (f.message || registry[f.rule].description),
-      ),
+      r.findings
+        .filter((f) => f.severity !== "waived")
+        .map(
+          (f) =>
+            f.rule +
+            " " +
+            (f.file.length > 120
+              ? f.file.slice(0, 38) + "..." + f.file.slice(-79)
+              : f.file) +
+            ":" +
+            f.line +
+            " " +
+            (f.message || registry[f.rule].description),
+        ),
     ),
   ];
   return [
@@ -50,7 +52,9 @@ export function terminal(
     s.blockers +
       " blockers, " +
       s.warnings +
-      " warnings, gates " +
+      " warnings" +
+      (s.waived ? ", " + s.waived + " waived" : "") +
+      ", gates " +
       s.gatesPassed +
       " passed / " +
       s.gatesFailed +

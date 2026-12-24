@@ -1,9 +1,8 @@
 import type { Receipt, GateResult, CheatFinding } from "../types";
-import { registry } from "../scanner/registry";
 export const failed = (g: GateResult) => !!g.error || g.exit !== 0;
 export function ordered(r: Receipt) {
   const rank = (f: CheatFinding) =>
-    Number(registry[f.rule].severity === "warn");
+    f.severity === "block" ? 0 : f.severity === "warn" ? 1 : 2;
   return {
     ...r,
     findings: [...r.findings].sort((a, b) => rank(a) - rank(b)),
@@ -12,7 +11,7 @@ export function ordered(r: Receipt) {
 }
 export function receipt(
   mode: Receipt["mode"],
-  findings: CheatFinding[],
+  rawFindings: CheatFinding[],
   gates: GateResult[],
   strict: boolean,
   note?: string,
@@ -20,11 +19,23 @@ export function receipt(
   error = false,
 ): Receipt {
   const gatesFailed = gates.filter(failed).length;
-  const blocks = findings.filter(
-    (f) => registry[f.rule].severity === "block",
-  ).length;
-  const warnings = findings.length - blocks + extraWarnings;
-  const blockers = blocks + gatesFailed + (strict ? warnings : 0);
+  const waivedCount = rawFindings.filter((f) => f.severity === "waived").length;
+  const findings = rawFindings.map((f) => {
+    if (f.severity === "waived") return f;
+    if (strict && f.severity === "warn") {
+      return {
+        ...f,
+        severity: "block" as const,
+        originalSeverity: f.originalSeverity ?? ("warn" as const),
+      };
+    }
+    return f;
+  });
+  const active = findings.filter((f) => f.severity !== "waived");
+  const activeBlocks = active.filter((f) => f.severity === "block").length;
+  const activeWarnings = active.filter((f) => f.severity === "warn").length;
+  const blockers = activeBlocks + gatesFailed + (strict ? extraWarnings : 0);
+  const warnings = strict ? 0 : activeWarnings + extraWarnings;
   const infra = error || gates.some((g) => g.error?.startsWith("INFRA:"));
   return {
     schemaVersion: 1,
@@ -33,6 +44,7 @@ export function receipt(
     summary: {
       blockers,
       warnings,
+      ...(waivedCount > 0 ? { waived: waivedCount } : {}),
       gatesFailed,
       gatesPassed: gates.length - gatesFailed,
     },

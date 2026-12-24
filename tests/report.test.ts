@@ -47,6 +47,8 @@ test("staged PASS and private log", () => {
     'process.stdout.write("private data\\nTests: 2 passed, 2 total")',
   );
   r.commit();
+  r.save("feature.ts", "export const ok = 1;\n");
+  r.git("add", "feature.ts");
   r.save("../cfg", JSON.stringify({ testCommand: "node runner.cjs" }));
   const tree = r.git("write-tree");
   const out = r.cli(

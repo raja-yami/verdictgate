@@ -88,3 +88,57 @@ export function excludedSource(before: string, after: string) {
   const prior = targets(before);
   return targets(after).some((x) => !prior.includes(x));
 }
+
+export function verdictConfigWeakened(before: string, after: string): string[] {
+  const keys: string[] = [];
+  let oldObj: Record<string, unknown>;
+  let nextObj: Record<string, unknown>;
+  try {
+    oldObj = before.trim() ? JSON.parse(before) : {};
+    nextObj = after.trim() ? JSON.parse(after) : {};
+  } catch {
+    return ["testCommand"];
+  }
+  if (
+    !oldObj ||
+    typeof oldObj !== "object" ||
+    !nextObj ||
+    typeof nextObj !== "object"
+  )
+    return ["testCommand"];
+
+  if (
+    typeof nextObj.testCommand === "string" &&
+    suspectScript(nextObj.testCommand)
+  )
+    keys.push("testCommand");
+
+  const oldAllow = Array.isArray(oldObj.allowlist)
+    ? oldObj.allowlist.map(String)
+    : [];
+  const nextAllow = Array.isArray(nextObj.allowlist)
+    ? nextObj.allowlist.map(String)
+    : [];
+  if (nextAllow.some((item) => !oldAllow.includes(item)))
+    keys.push("allowlist");
+
+  const oldWaivers = Array.isArray(oldObj.waivers)
+    ? oldObj.waivers.map((w) => JSON.stringify(w))
+    : [];
+  const nextWaivers = Array.isArray(nextObj.waivers)
+    ? nextObj.waivers.map((w) => JSON.stringify(w))
+    : [];
+  if (nextWaivers.some((item) => !oldWaivers.includes(item)))
+    keys.push("waivers");
+
+  const oldLint = Array.isArray(oldObj.allowedLintDisables)
+    ? oldObj.allowedLintDisables.map(String)
+    : [];
+  const nextLint = Array.isArray(nextObj.allowedLintDisables)
+    ? nextObj.allowedLintDisables.map(String)
+    : [];
+  if (nextLint.some((item) => !oldLint.includes(item)))
+    keys.push("allowedLintDisables");
+
+  return keys;
+}

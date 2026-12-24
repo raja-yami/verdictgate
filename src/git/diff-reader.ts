@@ -7,8 +7,8 @@ import { lexer } from "../scanner/prefilter";
 import { source, protectedPath, configuration } from "../scanner/registry";
 import {
   excludedSource,
-  suspectScript,
   noopChanges,
+  verdictConfigWeakened,
 } from "../scanner/rules/anti-tamper";
 import type { Line } from "../types";
 export function git(...args: string[]) {
@@ -66,6 +66,7 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
   const hash = createHash("sha256");
   const sets: Line[][] = [],
     skipped: string[] = [];
+  const changedFilesSet = new Set<string>();
   let changed = false,
     total = 0;
   function inspect(
@@ -75,6 +76,8 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
     stage: boolean,
     untracked = false,
   ) {
+    changedFilesSet.add(file);
+    if (old && old !== file) changedFilesSet.add(old);
     const docs = /^(AGENTS|CLAUDE)\.md$/;
     if (
       ![old, file].some(
@@ -199,13 +202,8 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
       if (row) row.weakened = true;
     };
     if (file === ".verdictgate.json") {
-      try {
-        const cmd = JSON.parse(after || "{}").testCommand;
-        if (typeof cmd === "string" && suspectScript(cmd))
-          markWeak("testCommand");
-      } catch {
-        markWeak("testCommand"); // invalid modified configuration
-      }
+      const weakKeys = verdictConfigWeakened(before, after);
+      for (const key of weakKeys) markWeak(key);
     }
     if (/(?:^|\/)tsconfig[^/]*\.json$/i.test(file)) {
       if (before.replace(/\s/g, "") === after.replace(/\s/g, ""))
@@ -244,5 +242,11 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
       "-z",
     ).split("\0"))
       if (file) inspect(file, file, "A", false, true);
-  return { sets, skipped, changed, diffSha256: hash.digest("hex") };
+  return {
+    sets,
+    skipped,
+    changed,
+    changedFiles: [...changedFilesSet].sort(),
+    diffSha256: hash.digest("hex"),
+  };
 }

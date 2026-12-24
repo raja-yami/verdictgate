@@ -18,15 +18,16 @@ function clip(s: string, max: number) {
 }
 export function json(input: Receipt) {
   const r = ordered(sanitize(input));
+  const activeFindings = r.findings.filter((f) => f.severity !== "waived");
   const out: Receipt = {
     ...r,
     findings: [],
     gates: [],
-    omitted: r.omitted + r.findings.length + r.gates.length,
+    omitted: r.omitted + activeFindings.length + r.gates.length,
     note: r.note ? clip(r.note, 128) : undefined,
   };
   const seen = new Set<string>();
-  const compact = r.findings.length > 20;
+  const compact = activeFindings.length > 20;
   function add<T>(list: T[], item: T) {
     const key = JSON.stringify(item);
     if (seen.has(key)) return;
@@ -57,7 +58,7 @@ export function json(input: Receipt) {
     }
   }
   function findings(severity: "block" | "warn") {
-    for (const f of r.findings) {
+    for (const f of activeFindings) {
       if (f.severity !== severity) continue;
       add(out.findings, {
         rule: f.rule,

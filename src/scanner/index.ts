@@ -1,13 +1,62 @@
-import type { Line, Rule, CheatFinding } from "../types";
+import type { Line, Rule, CheatFinding, Waiver } from "../types";
 import { analyze } from "./rules/assertions";
 import { lexer } from "./prefilter";
 import { skip, assertion } from "./rules/test-integrity";
 import { hidden } from "./rules/error-hiding";
-import { cast, suppression } from "./rules/type-bypass";
+import { cast, classifySuppression } from "./rules/type-bypass";
 import { mock, debug, todo } from "./rules/prod-hygiene";
-import { registry, source, protectedPath, configuration } from "./registry";
+import {
+  registry,
+  source,
+  protectedPath,
+  configuration,
+  nonWaivableRules,
+} from "./registry";
 import { weakened } from "./rules/anti-tamper";
-export function scan(lines: Line[], allow: string[] = []) {
+import { matchGlob } from "./glob";
+
+export function applyWaivers(
+  findings: CheatFinding[],
+  waivers: Waiver[] = [],
+  todayUtc = new Date().toISOString().slice(0, 10),
+): CheatFinding[] {
+  if (!waivers.length) return findings;
+  const active: Waiver[] = [];
+  const expired: CheatFinding[] = [];
+  for (const w of waivers) {
+    if (w.expiresOn && w.expiresOn < todayUtc) {
+      expired.push({
+        file: w.path,
+        line: 1,
+        rule: "WAIVER_EXPIRED",
+        severity: "warn",
+        message: `Waiver for ${w.rule} expired on ${w.expiresOn}`,
+      });
+    } else {
+      active.push(w);
+    }
+  }
+  const mapped = findings.map((f) => {
+    if (f.severity === "waived" || nonWaivableRules.has(f.rule)) return f;
+    const match = active.find(
+      (w) => w.rule === f.rule && matchGlob(w.path, f.file),
+    );
+    if (!match) return f;
+    return {
+      ...f,
+      originalSeverity: f.originalSeverity ?? f.severity,
+      severity: "waived" as const,
+      waiverReason: match.reason,
+    };
+  });
+  return [...mapped, ...expired];
+}
+
+export function scan(
+  lines: Line[],
+  allow: string[] = [],
+  allowedLintDisables: string[] = [],
+) {
   const results: CheatFinding[] = [];
   const filters = new Map<string, ReturnType<typeof lexer>>();
   const rows = lines.map((l) => {
@@ -68,12 +117,7 @@ export function scan(lines: Line[], allow: string[] = []) {
       if (r.weakened) flag("CONFIG_WEAKENED");
       continue;
     }
-    if (
-      allow.some((p) =>
-        p.endsWith("/**") ? file.startsWith(p.slice(0, -2)) : file === p,
-      )
-    )
-      continue;
+    if (allow.some((p) => matchGlob(p, file))) continue;
     if (r.weakened ?? weakened(file, text, added, added ? minus : plus))
       flag("CONFIG_WEAKENED");
     if (!source.test(file)) continue;
@@ -114,7 +158,9 @@ export function scan(lines: Line[], allow: string[] = []) {
       }
       if (hidden.test(block)) flag("EMPTY_CATCH");
     }
-    if (suppression.test(comment) || cast.test(code)) flag("TYPE_SUPPRESSION");
+    const supRule = classifySuppression(comment, allowedLintDisables);
+    if (supRule) flag(supRule);
+    else if (cast.test(code)) flag("TYPE_SUPPRESSION");
     if (
       !/(^|[./_-])(?:tests?|spec|fixtures?|__tests__|mocks?)([./_-]|$)/i.test(
         file,

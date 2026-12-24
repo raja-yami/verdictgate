@@ -1,9 +1,48 @@
 export type Verdict = "PASS" | "WARN" | "BLOCKED" | "ERROR";
 export type ExitCode = 0 | 1 | 2;
+export type Waiver = {
+  rule: Rule;
+  path: string;
+  reason: string;
+  expiresOn?: string;
+};
+export type Category =
+  | "typecheck"
+  | "lint"
+  | "test"
+  | "build"
+  | "artifact"
+  | "custom";
+export type ReportFormat = "auto" | "junit" | "tap" | "text";
+export type GateConfig = {
+  name: string;
+  cwd?: string;
+  cmd: string;
+  category: Category;
+  packages?: string[];
+  paths?: string[];
+  reportFormat?: ReportFormat;
+  reportPath?: string | null;
+};
 export type Config = {
   allowlist: string[];
   timeoutMs: number;
   testCommand?: string;
+  waivers?: Waiver[];
+  allowedLintDisables?: string[];
+  gates?: GateConfig[];
+  requiredGates?: Category[];
+  coverage?: {
+    requireChangedPackages?: boolean;
+  };
+  rules?: Partial<Record<Rule, "block" | "warn" | "off">>;
+  hygiene?: {
+    maxBinaryBytes?: number;
+  };
+  manifest?: {
+    path?: string;
+    enforce?: boolean;
+  };
 };
 import type { Rule } from "./scanner/registry";
 export type { Rule };
@@ -19,19 +58,33 @@ export type Line = {
   pair?: string;
   removedCase?: boolean;
   weakened?: boolean;
+  reformatted?: boolean;
 };
 export type CheatFinding = {
+  findingId?: string;
   file: string;
   line: number;
   rule: Rule;
-  severity: "block" | "warn";
+  severity: "block" | "warn" | "waived";
+  originalSeverity?: "block" | "warn";
+  waiverReason?: string;
+  origin?: "new" | "pre_existing" | "env";
   message?: string;
   before?: string;
   after?: string;
 };
-export type Category = "typecheck" | "lint" | "test" | "custom";
+export type FailedTestDetail = {
+  id: string;
+  name: string;
+  suite?: string;
+  file?: string;
+  line?: number;
+  reason?: string;
+};
 export type GateResult = {
   category?: Category;
+  cwd?: string;
+  packages?: string[];
   directories?: string[];
   name: string;
   exit: number | null;
@@ -44,20 +97,35 @@ export type GateResult = {
   testsFailed?: number;
   testsSkipped?: number;
   expectedFailures?: number;
+  executedTestIds?: string[];
   failedTestIds?: string[];
   errorTestIds?: string[];
+  failedTestDetails?: FailedTestDetail[];
+  failureIdConfidence?: "high" | "medium" | "low";
   error?: string;
   summary?: string;
+};
+export type PackageCoverage = {
+  changedPackages: string[];
+  verifiedPackages: string[];
+  unverifiedPackages: string[];
+  missingRequiredGates: Category[];
+  complete: boolean;
 };
 export type Receipt = {
   schemaVersion: 1;
   scope?: "worktree" | "staged" | "base";
   head?: string;
+  strict?: boolean;
+  incomplete?: boolean;
+  skipped?: number;
+  report?: string;
   status: Verdict;
   mode: "full" | "fast" | "no-exec";
   summary: {
     blockers: number;
     warnings: number;
+    waived?: number;
     gatesPassed: number;
     gatesFailed: number;
   };

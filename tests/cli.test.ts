@@ -277,7 +277,8 @@ test("no-exec mode and strict evidence on warning only", () => {
   expect(JSON.parse(r.stdout)).toMatchObject({
     mode: "no-exec",
     status: "BLOCKED",
-    findings: [{ rule: "TODO_ADDED", severity: "warn" }],
+    summary: { blockers: 1, warnings: 0 },
+    findings: [{ rule: "TODO_ADDED", severity: "block" }],
   });
 });
 test("root formatter config does not launch pytest", () => {

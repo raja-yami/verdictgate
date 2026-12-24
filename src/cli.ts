@@ -9,7 +9,7 @@ import { hookChanged } from "./adapters/hook-installer";
 import { receipt } from "./reporter/receipt";
 import { registry } from "./scanner/registry";
 declare const __VERSION__: string;
-import { scan } from "./scanner";
+import { applyWaivers, scan } from "./scanner";
 import { terminal } from "./reporter/terminal-reporter";
 import { json } from "./reporter/json-reporter";
 import type { Receipt, ExitCode } from "./types";
@@ -116,7 +116,7 @@ async function main() {
     : range.baseSha
       ? "base"
       : "working-tree";
-  const { sets, skipped, changed, diffSha256 } = changes(
+  const { sets, skipped, changed, changedFiles, diffSha256 } = changes(
     template("agents-snippet.md"),
     range,
   );
@@ -125,95 +125,10 @@ async function main() {
     !sets.some((rows) => rows.some((r) => r.file === ".verdictgate.json"))
   )
     sets.push([{ file: ".verdictgate.json", line: 1, text: "", added: true }]);
-  const result = await snapshot(range.treeSha, async () => {
-    const unsafe = sets.some((rows) =>
-      rows.some((r) => r.file === ".verdictgate.json"),
-    );
-    const external = options.get("--config");
-    const configSource = external
-      ? "external"
-      : !unsafe && existsSync(".verdictgate.json")
-        ? "repo"
-        : "default";
-    const settings =
-      unsafe && !external
-        ? { allowlist: [], timeoutMs: 60000 }
-        : config(external);
-    const findings = sets.flatMap((rows) => {
-      const fresh = new Set<string>();
-      for (const [file, name] of [
-        [".agents/skills/verdictgate/SKILL.md", "SKILL.md"],
-        [".cursor/rules/verdictgate.mdc", "cursor-rule.mdc"],
-      ]) {
-        const lines = rows.filter((r) => r.file === file);
-        if (
-          lines.length &&
-          lines.every((r, i) => r.added && r.line === i + 1) &&
-          lines
-            .map((r) => r.text)
-            .join("\n")
-            .trimEnd() === template(name).trimEnd()
-        )
-          fresh.add(file);
-      }
-      return scan(
-        rows.filter((r) => !fresh.has(r.file)),
-        settings.allowlist,
-      );
-    });
-    if (hook)
-      findings.push({
-        file: ".git/hooks/pre-commit",
-        line: 1,
-        rule: "VERDICTGATE_TAMPERED",
-        severity: registry.VERDICTGATE_TAMPERED.severity,
-      });
-    const gates =
-      fast || unsafe
-        ? []
-        : await execute(settings, changed, flags.has("--strict"));
-    const missing =
-      !fast && !unsafe && !gates.some((g) => g.category === "test");
-    if (missing)
-      findings.push({
-        file: ".",
-        line: 1,
-        severity: "warn",
-        rule: "NO_TEST_GATE",
-      });
-    const note =
-      [
-        unsafe
-          ? "Changed config ignored. Execution skipped."
-          : fast
-            ? "Static scan only"
-            : missing
-              ? "No test command detected"
-              : null,
-        skipped.length
-          ? "Skipped oversized/binary or scan limit (" +
-            skipped.length +
-            "): " +
-            skipped[0]
-          : null,
-      ]
-        .filter(Boolean)
-        .join(". ") || undefined;
-    return {
-      configSource,
-      data: receipt(
-        mode,
-        findings,
-        gates,
-        flags.has("--strict"),
-        note,
-        skipped.length,
-      ),
-    };
-  });
-  const { data, configSource } = result;
-  const path = options.get("--report-full");
-  if (path) {
+
+  const writeAudit = (data: Receipt, configSource: string) => {
+    const path = options.get("--report-full");
+    if (!path) return;
     const names = [...new Set(data.gates.map((g) => g.category))];
     const notEvaluated = ["lint", "typecheck", "test"].filter(
       (name) => !names.some((n) => n === name),
@@ -258,7 +173,123 @@ async function main() {
       flag: "wx",
       mode: 0o600,
     });
+  };
+
+  // Preserve unborn empty-index ERROR before empty-diff short-circuit.
+  if (range.treeSha && !git("ls-files", "--stage", "-z")) {
+    throw Error("Empty Git index");
   }
+  if (
+    (range.treeSha || range.baseSha) &&
+    !dirtyConfig &&
+    changedFiles.length === 0 &&
+    sets.length === 0
+  ) {
+    const external = options.get("--config");
+    const configSource = external
+      ? "external"
+      : existsSync(".verdictgate.json")
+        ? "repo"
+        : "default";
+    const emptyNote = range.treeSha
+      ? "No staged changes"
+      : "No changes against base";
+    const data = receipt(mode, [], [], flags.has("--strict"), emptyNote, 0);
+    writeAudit(data, configSource);
+    report(data, scopeName, range.treeSha);
+    return;
+  }
+
+  const result = await snapshot(range.treeSha, async () => {
+    const unsafe = sets.some((rows) =>
+      rows.some((r) => r.file === ".verdictgate.json"),
+    );
+    const external = options.get("--config");
+    const configSource = external
+      ? "external"
+      : !unsafe && existsSync(".verdictgate.json")
+        ? "repo"
+        : "default";
+    const settings =
+      unsafe && !external
+        ? { allowlist: [], timeoutMs: 60000 }
+        : config(external);
+    let findings = sets.flatMap((rows) => {
+      const fresh = new Set<string>();
+      for (const [file, name] of [
+        [".agents/skills/verdictgate/SKILL.md", "SKILL.md"],
+        [".cursor/rules/verdictgate.mdc", "cursor-rule.mdc"],
+      ]) {
+        const lines = rows.filter((r) => r.file === file);
+        if (
+          lines.length &&
+          lines.every((r, i) => r.added && r.line === i + 1) &&
+          lines
+            .map((r) => r.text)
+            .join("\n")
+            .trimEnd() === template(name).trimEnd()
+        )
+          fresh.add(file);
+      }
+      return scan(
+        rows.filter((r) => !fresh.has(r.file)),
+        settings.allowlist,
+        settings.allowedLintDisables,
+      );
+    });
+    if (hook)
+      findings.push({
+        file: ".git/hooks/pre-commit",
+        line: 1,
+        rule: "VERDICTGATE_TAMPERED",
+        severity: registry.VERDICTGATE_TAMPERED.severity,
+      });
+    const gates =
+      fast || unsafe
+        ? []
+        : await execute(settings, changed, flags.has("--strict"));
+    const missing =
+      !fast && !unsafe && !gates.some((g) => g.category === "test");
+    if (missing)
+      findings.push({
+        file: ".",
+        line: 1,
+        severity: "warn",
+        rule: "NO_TEST_GATE",
+      });
+    findings = applyWaivers(findings, settings.waivers);
+    const note =
+      [
+        unsafe
+          ? "Changed config ignored. Execution skipped."
+          : fast
+            ? "Static scan only"
+            : missing
+              ? "No test command detected"
+              : null,
+        skipped.length
+          ? "Skipped oversized/binary or scan limit (" +
+            skipped.length +
+            "): " +
+            skipped[0]
+          : null,
+      ]
+        .filter(Boolean)
+        .join(". ") || undefined;
+    return {
+      configSource,
+      data: receipt(
+        mode,
+        findings,
+        gates,
+        flags.has("--strict"),
+        note,
+        skipped.length,
+      ),
+    };
+  });
+  const { data, configSource } = result;
+  writeAudit(data, configSource);
   report(data, scopeName, range.treeSha);
 }
 main().catch((e) => {
