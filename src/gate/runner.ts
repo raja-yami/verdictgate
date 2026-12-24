@@ -160,9 +160,25 @@ export function run(
         }
       } else if (test && reportFormat !== "text") {
         // Parse structured TAP/JUnit once (never concatenate evidence + log or suites double-count).
-        structured =
+        const parsed =
           parseStructuredReport(reportFormat, log) ??
           parseStructuredReport(reportFormat, output);
+        if (parsed && reportFormat === "auto") {
+          const textMetrics = metrics(output);
+          if (
+            textMetrics &&
+            (textMetrics.suitesDetected > parsed.suitesDetected ||
+              (textMetrics.emptySuite && !parsed.emptySuite) ||
+              textMetrics.testsFailed > parsed.testsFailed)
+          ) {
+            // Defer to multi-suite text metrics (e.g. Node 20 TAP chained with another runner).
+            structured = undefined;
+          } else {
+            structured = parsed;
+          }
+        } else {
+          structured = parsed;
+        }
       }
 
       const stats = test ? (structured ?? metrics(output)) : undefined;

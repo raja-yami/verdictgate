@@ -116,6 +116,42 @@ test("parseTap handles TAP v14 nested subtests, SKIP/TODO, YAMLish, and ignores 
   });
 });
 
+test("parseTap catches Node 20 empty file (# suites 0) and chained # tests 0", () => {
+  const emptyNode20 = [
+    "TAP version 13",
+    "# Subtest: x.test.cjs",
+    "ok 1 - x.test.cjs",
+    "  ---",
+    "  duration_ms: 42.1",
+    "  ...",
+    "1..1",
+    "# tests 1",
+    "# suites 0",
+    "# pass 1",
+  ].join("\n");
+  expect(parseTap(emptyNode20)).toMatchObject({
+    testsRan: 0,
+    testsPassed: 0,
+    emptySuite: true,
+  });
+
+  const chainedEmpty = [
+    "TAP version 13",
+    "# Subtest: first",
+    "ok 1 - first",
+    "# Subtest: second",
+    "ok 2 - second",
+    "1..2",
+    "# tests 2",
+    "# pass 2",
+    "# tests 0",
+    "# pass 0",
+  ].join("\n");
+  expect(parseTap(chainedEmpty)).toMatchObject({
+    emptySuite: true,
+  });
+});
+
 test("anti-stale reportPath guard blocks when report file was not freshly written", () => {
   const r = repo();
   const staleXml =

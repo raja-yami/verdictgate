@@ -36,6 +36,9 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
   let emptyPlan = false;
   let hasSubtestsAtDepth = new Set<number>();
   let planSeen = false;
+  let planCount = 0;
+  let sawZeroTestsComment = false;
+  let sawSuitesZero = false;
 
   for (const raw of lines) {
     // Strip CR if any
@@ -75,9 +78,19 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
       continue;
     }
 
+    if (/^#\s*tests\s+0\b/i.test(trimmed)) {
+      sawZeroTestsComment = true;
+      continue;
+    }
+    if (/^#\s*suites\s+0\b/i.test(trimmed)) {
+      sawSuitesZero = true;
+      continue;
+    }
+
     const plan = /^1\.\.(\d+)$/.exec(trimmed);
     if (plan) {
       planSeen = true;
+      planCount++;
       if (indent === 0 && Number(plan[1]) === 0) {
         emptyPlan = true;
       }
@@ -176,9 +189,34 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
     });
   }
 
+  const allFileOnly =
+    effective.length > 0 &&
+    effective.every(
+      (n) => n.depth === 0 && /\.(?:[cm]?[jt]sx?)$/i.test(n.name),
+    );
+  const isNodeEmptyFile = allFileOnly && (sawSuitesZero || hasSubtestsAtDepth.size === 0);
+
+  if (isNodeEmptyFile) {
+    return {
+      suitesDetected: Math.max(1, planCount),
+      testsRan: 0,
+      testsPassed: 0,
+      testsFailed: 0,
+      testsSkipped: 0,
+      expectedFailures: 0,
+      executedTestIds: [],
+      failedTestIds: [],
+      errorTestIds: [],
+      failedTestDetails: [],
+      failureIdConfidence: "low",
+      emptySuite: true,
+      metricStatus: "complete",
+    };
+  }
+
   const testsRan = testsPassed + testsFailed + testsSkipped;
   return {
-    suitesDetected: 1,
+    suitesDetected: Math.max(1, planCount),
     testsRan,
     testsPassed,
     testsFailed,
@@ -189,7 +227,7 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
     errorTestIds: [],
     failedTestDetails,
     failureIdConfidence: "high",
-    emptySuite: testsRan === 0 && (emptyPlan || !bailOut),
+    emptySuite: sawZeroTestsComment || (testsRan === 0 && (emptyPlan || !bailOut)),
     metricStatus: bailOut ? "partial" : "complete",
   };
 }
