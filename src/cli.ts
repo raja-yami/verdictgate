@@ -4,6 +4,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { init, template } from "./adapters";
 import { config } from "./config";
 import { git, changes } from "./git/diff-reader";
+import { computePackageCoverage } from "./git/packages";
 import { execute } from "./gate";
 import { hookChanged } from "./adapters/hook-installer";
 import { receipt } from "./reporter/receipt";
@@ -12,7 +13,7 @@ declare const __VERSION__: string;
 import { applyWaivers, scan } from "./scanner";
 import { terminal } from "./reporter/terminal-reporter";
 import { json } from "./reporter/json-reporter";
-import type { Receipt, ExitCode } from "./types";
+import type { Receipt, ExitCode, PackageCoverage } from "./types";
 
 import { sanitize, redact } from "./reporter/redact";
 let head: string | undefined;
@@ -126,7 +127,11 @@ async function main() {
   )
     sets.push([{ file: ".verdictgate.json", line: 1, text: "", added: true }]);
 
-  const writeAudit = (data: Receipt, configSource: string) => {
+  const writeAudit = (
+    data: Receipt,
+    configSource: string,
+    packageCoverage?: PackageCoverage,
+  ) => {
     const path = options.get("--report-full");
     if (!path) return;
     const names = [...new Set(data.gates.map((g) => g.category))];
@@ -155,6 +160,11 @@ async function main() {
         evaluated: ["scanner", ...names],
         notEvaluated,
         skipped,
+        changedPackages: packageCoverage?.changedPackages ?? [],
+        verifiedPackages: packageCoverage?.verifiedPackages ?? [],
+        unverifiedPackages: packageCoverage?.unverifiedPackages ?? [],
+        missingRequiredGates: packageCoverage?.missingRequiredGates ?? [],
+        complete: packageCoverage?.complete ?? notEvaluated.length === 0,
         semanticCorrectness: "not_evaluated",
       },
       gates: data.gates.map((g) => ({
@@ -247,7 +257,13 @@ async function main() {
     const gates =
       fast || unsafe
         ? []
-        : await execute(settings, changed, flags.has("--strict"));
+        : await execute(
+            settings,
+            changed,
+            flags.has("--strict"),
+            changedFiles,
+            process.cwd(),
+          );
     const missing =
       !fast && !unsafe && !gates.some((g) => g.category === "test");
     if (missing)
@@ -257,6 +273,18 @@ async function main() {
         severity: "warn",
         rule: "NO_TEST_GATE",
       });
+    let packageCoverage: PackageCoverage | undefined;
+    if (!fast && !unsafe) {
+      const cov = computePackageCoverage(
+        changedFiles,
+        process.cwd(),
+        settings,
+        gates,
+        missing,
+      );
+      packageCoverage = cov.coverage;
+      findings.push(...cov.findings);
+    }
     findings = applyWaivers(findings, settings.waivers);
     const note =
       [
@@ -278,6 +306,7 @@ async function main() {
         .join(". ") || undefined;
     return {
       configSource,
+      packageCoverage,
       data: receipt(
         mode,
         findings,
@@ -288,8 +317,8 @@ async function main() {
       ),
     };
   });
-  const { data, configSource } = result;
-  writeAudit(data, configSource);
+  const { data, configSource, packageCoverage } = result;
+  writeAudit(data, configSource, packageCoverage);
   report(data, scopeName, range.treeSha);
 }
 main().catch((e) => {

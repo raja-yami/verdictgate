@@ -140,5 +140,37 @@ export function verdictConfigWeakened(before: string, after: string): string[] {
   if (nextLint.some((item) => !oldLint.includes(item)))
     keys.push("allowedLintDisables");
 
+  if (
+    "gates" in oldObj &&
+    JSON.stringify(oldObj.gates) !== JSON.stringify(nextObj.gates)
+  )
+    keys.push("gates");
+  else if (Array.isArray(nextObj.gates)) {
+    for (const g of nextObj.gates) {
+      if (
+        g &&
+        typeof g === "object" &&
+        typeof (g as Record<string, unknown>).cmd === "string" &&
+        suspectScript(String((g as Record<string, unknown>).cmd))
+      ) {
+        keys.push("gates");
+        break;
+      }
+    }
+  }
+
+  if (
+    "requiredGates" in oldObj &&
+    JSON.stringify(oldObj.requiredGates) !==
+      JSON.stringify(nextObj.requiredGates)
+  )
+    keys.push("requiredGates");
+
+  if (
+    "coverage" in oldObj &&
+    JSON.stringify(oldObj.coverage) !== JSON.stringify(nextObj.coverage)
+  )
+    keys.push("coverage");
+
   return keys;
 }

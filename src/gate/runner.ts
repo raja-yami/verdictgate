@@ -4,6 +4,10 @@ import { failureIds, distill } from "../reporter/distiller";
 import { metrics, zero } from "./zero-test-guard";
 import type { GateResult } from "../types";
 import { categoryOf, type Step } from "./stack-detector";
+export type RunOptions = {
+  cwd?: string;
+  packages?: string[];
+};
 export function run(
   name: string,
   cmd: string,
@@ -12,6 +16,7 @@ export function run(
   strict = false,
   category = categoryOf(name),
   native?: Step["native"],
+  opts?: RunOptions,
 ): Promise<GateResult> {
   const start = Date.now();
   return new Promise((resolve, reject) => {
@@ -20,6 +25,7 @@ export function run(
       shell: !native,
       detached: !win,
       windowsHide: true,
+      cwd: opts?.cwd,
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, CI: "true", NO_COLOR: "1" },
     });
@@ -50,6 +56,7 @@ export function run(
       resolve({
         name,
         category,
+        ...(opts?.packages ? { packages: opts.packages } : {}),
         durationMs: Date.now() - start,
         exit: null,
         error: "TIMEOUT",
@@ -71,6 +78,7 @@ export function run(
         resolve({
           name,
           category,
+          ...(opts?.packages ? { packages: opts.packages } : {}),
           exit,
           durationMs: Date.now() - start,
           error: "INFRA: " + cmd + " unavailable " + distill(log),
@@ -98,6 +106,7 @@ export function run(
       resolve({
         name,
         category,
+        ...(opts?.packages ? { packages: opts.packages } : {}),
         durationMs: Date.now() - start,
         exit,
         error,

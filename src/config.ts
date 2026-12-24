@@ -1,7 +1,22 @@
 import { basename } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import type { Config, Waiver } from "./types";
+import type { Category, Config, GateConfig, ReportFormat, Waiver } from "./types";
 import { registry, nonWaivableRules } from "./scanner/registry";
+
+const validCategories = new Set<Category>([
+  "typecheck",
+  "lint",
+  "test",
+  "build",
+  "artifact",
+  "custom",
+]);
+const validReportFormats = new Set<ReportFormat>([
+  "auto",
+  "junit",
+  "tap",
+  "text",
+]);
 
 function isValidIsoDate(s: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
@@ -14,8 +29,9 @@ function isValidIsoDate(s: string): boolean {
   );
 }
 
-function isSafeRelativePattern(p: string): boolean {
-  if (!p || p.startsWith("/") || /^[a-zA-Z]:/.test(p)) return false;
+export function isSafeRelativePath(p: string): boolean {
+  if (!p || p.startsWith("/") || /^[a-zA-Z]:/.test(p) || p.includes("\0"))
+    return false;
   const parts = p.replaceAll("\\", "/").split("/");
   return !parts.some((seg) => seg === "..");
 }
@@ -38,7 +54,7 @@ function validateWaivers(raw: unknown): raw is Waiver[] {
       nonWaivableRules.has(obj.rule)
     )
       return false;
-    if (typeof obj.path !== "string" || !isSafeRelativePattern(obj.path.trim()))
+    if (typeof obj.path !== "string" || !isSafeRelativePath(obj.path.trim()))
       return false;
     if (typeof obj.reason !== "string" || !obj.reason.trim()) return false;
     if (
@@ -51,12 +67,85 @@ function validateWaivers(raw: unknown): raw is Waiver[] {
   return true;
 }
 
+function validateGates(raw: unknown): raw is GateConfig[] {
+  if (!Array.isArray(raw)) return false;
+  const gateKeys = new Set([
+    "name",
+    "cwd",
+    "cmd",
+    "category",
+    "packages",
+    "paths",
+    "reportFormat",
+    "reportPath",
+  ]);
+  for (const g of raw) {
+    if (!g || typeof g !== "object" || Array.isArray(g)) return false;
+    const obj = g as Record<string, unknown>;
+    if (Object.keys(obj).some((k) => !gateKeys.has(k))) return false;
+    if (typeof obj.name !== "string" || !obj.name.trim()) return false;
+    if (typeof obj.cmd !== "string" || !obj.cmd.trim()) return false;
+    if (
+      typeof obj.category !== "string" ||
+      !validCategories.has(obj.category as Category)
+    )
+      return false;
+    if (
+      "cwd" in obj &&
+      obj.cwd !== undefined &&
+      (typeof obj.cwd !== "string" || !isSafeRelativePath(obj.cwd.trim()))
+    )
+      return false;
+    if ("packages" in obj && obj.packages !== undefined) {
+      if (
+        !Array.isArray(obj.packages) ||
+        !obj.packages.every(
+          (p: unknown) =>
+            typeof p === "string" &&
+            p.trim().length > 0 &&
+            (p === "*" || p === "root" || isSafeRelativePath(p.trim())),
+        )
+      )
+        return false;
+    }
+    if ("paths" in obj && obj.paths !== undefined) {
+      if (
+        !Array.isArray(obj.paths) ||
+        !obj.paths.every(
+          (p: unknown) =>
+            typeof p === "string" && isSafeRelativePath(p.trim()),
+        )
+      )
+        return false;
+    }
+    if (
+      "reportFormat" in obj &&
+      obj.reportFormat !== undefined &&
+      (typeof obj.reportFormat !== "string" ||
+        !validReportFormats.has(obj.reportFormat as ReportFormat))
+    )
+      return false;
+    if (
+      "reportPath" in obj &&
+      obj.reportPath !== undefined &&
+      obj.reportPath !== null &&
+      (typeof obj.reportPath !== "string" ||
+        !isSafeRelativePath(obj.reportPath.trim()))
+    )
+      return false;
+  }
+  return true;
+}
+
 const allowedKeys = [
   "allowlist",
   "timeoutMs",
   "testCommand",
   "waivers",
   "allowedLintDisables",
+  "gates",
+  "requiredGates",
+  "coverage",
 ];
 
 export function config(external?: string): Config {
@@ -102,7 +191,28 @@ export function config(external?: string): Config {
       (!Array.isArray(result.allowedLintDisables) ||
         !result.allowedLintDisables.every(
           (v: unknown) => typeof v === "string" && v.trim().length > 0,
-        )))
+        ))) ||
+    ("gates" in result &&
+      result.gates !== undefined &&
+      !validateGates(result.gates)) ||
+    ("requiredGates" in result &&
+      result.requiredGates !== undefined &&
+      (!Array.isArray(result.requiredGates) ||
+        !result.requiredGates.every(
+          (c: unknown) =>
+            typeof c === "string" && validCategories.has(c as Category),
+        ))) ||
+    ("coverage" in result &&
+      result.coverage !== undefined &&
+      (!result.coverage ||
+        typeof result.coverage !== "object" ||
+        Array.isArray(result.coverage) ||
+        Object.keys(result.coverage).some(
+          (k) => k !== "requireChangedPackages",
+        ) ||
+        ("requireChangedPackages" in result.coverage &&
+          result.coverage.requireChangedPackages !== undefined &&
+          typeof result.coverage.requireChangedPackages !== "boolean")))
   )
     throw Error("Invalid " + path);
   return result;

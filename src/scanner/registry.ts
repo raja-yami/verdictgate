@@ -25,6 +25,18 @@ const rules = [
   entry("TODO_ADDED", "warn", "Unfinished work"),
   entry("CONSOLE_DEBUG_LEFT", "warn", "Debug output"),
   entry("WAIVER_EXPIRED", "warn", "Configured waiver has expired", /.*/),
+  entry(
+    "UNVERIFIED_PACKAGE",
+    "warn",
+    "Changed package has no covering test gate",
+    /.*/,
+  ),
+  entry(
+    "REQUIRED_GATE_MISSING",
+    "block",
+    "Required gate category was not executed",
+    /.*/,
+  ),
   entry("CONFIG_WEAKENED", "block", "Verification weakened", configuration),
   entry(
     "VERDICTGATE_TAMPERED",
