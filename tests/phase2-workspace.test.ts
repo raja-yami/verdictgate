@@ -22,9 +22,9 @@ test("packages: ['*'] marks all changed subpackages verified with one gate run",
       },
     }),
   );
-  put(r, "apps/a/package.json", JSON.stringify({ name: "a" }));
+  put(r, "apps/a/package.json", JSON.stringify({ name: "a", main: "index.js" }));
   put(r, "apps/a/index.js", "export const a = 1;\n");
-  put(r, "apps/b/package.json", JSON.stringify({ name: "b" }));
+  put(r, "apps/b/package.json", JSON.stringify({ name: "b", main: "index.js" }));
   put(r, "apps/b/index.js", "export const b = 1;\n");
   put(
     r,

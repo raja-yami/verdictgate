@@ -36,7 +36,7 @@ export async function snapshot<T>(
   tree: string | undefined,
   run: (submodules: string[]) => Promise<T>,
 ) {
-  if (!tree) return run([]);
+  if (!tree) return run(detectSubmodules(git("ls-files", "--stage", "-z")));
   const cwd = process.cwd();
   const dir = mkdtempSync(join(tmpdir(), "vg-index-"));
   const work = join(dir, "work");
@@ -85,13 +85,22 @@ export function checkoutState(
       "--",
       ...paths,
     );
-  const raw=status(); const workingTreeClean=!raw;
+  const raw = status();
+  const workingTreeClean = !raw;
   if (base && execute && !workingTreeClean)
     throw Error(
       "--base runs gates on this checkout. Clean working tree required for headSha. Use git stash -u, a clean checkout or --fast/--no-exec for static scan.",
     );
   return {
     workingTreeClean,
-    dirtyConfig: !external && raw.split("\0").some(s=>/^\.verdictgate\.json$/i.test(s.slice(3))||/^\.verdictgate\.json$/i.test(s)),
+    dirtyConfig:
+      !external &&
+      raw
+        .split("\0")
+        .some(
+          (s) =>
+            /^\.verdictgate\.json$/i.test(s.slice(3)) ||
+            /^\.verdictgate\.json$/i.test(s),
+        ),
   };
 }

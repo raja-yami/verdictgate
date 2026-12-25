@@ -1,4 +1,4 @@
-import { checkoutState, scope, snapshot } from "./git/scope";
+import { detectSubmodules, checkoutState, scope, snapshot } from "./git/scope";
 import { basename, join, resolve } from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
 import { init, template } from "./adapters";
@@ -120,6 +120,14 @@ async function main() {
     const manifestPath = settings.manifest?.path ?? DEFAULT_MANIFEST_PATH;
     if (gates.some((g) => g.error?.startsWith("INFRA:")))
       throw Error("Gate infrastructure failure");
+    const testGates = gates.filter((g) => g.category === "test");
+    if (
+      !testGates.length ||
+      testGates.some(
+        (g) => g.exit !== 0 || g.error || !g.executedTestIds?.length,
+      )
+    )
+      throw Error("Manifest requires successful test gates with test IDs");
     const saved = saveManifest(gates, manifestPath);
     process.stdout.write(
       redact(
@@ -292,7 +300,11 @@ async function main() {
       headSha: range.headSha ?? null,
       treeSha: range.treeSha ?? null,
       skipped,
-      submodulesDetected: [],
+      submodulesDetected: detectSubmodules(
+        range.baseSha
+          ? git("ls-tree", "-rz", range.headSha!)
+          : git("ls-files", "--stage", "-z"),
+      ),
       parseConfidence: "structural",
     };
     writeAudit(data, v2Opts);
@@ -314,6 +326,9 @@ async function main() {
       unsafe && !external
         ? { allowlist: [], timeoutMs: 60000 }
         : config(external);
+    for (let i = skipped.length - 1; i >= 0; i--)
+      if (settings.allowlist.some((p) => matchGlob(p, skipped[i])))
+        skipped.splice(i, 1);
     let parseConfidence: "structural" | "heuristic" = "structural";
     let findings = sets.flatMap((rows) => {
       const fresh = new Set<string>();
@@ -440,7 +455,7 @@ async function main() {
             ...checkManifest(
               manifest,
               gates,
-              settings.manifest?.enforce === true,
+              flags.has("--strict") || settings.manifest?.enforce === true,
             ),
           );
         }
@@ -489,7 +504,9 @@ async function main() {
       packageCoverage,
       parseConfidence,
       evidenceFresh,
-      submodulesDetected: submodules,
+      submodulesDetected: range.baseSha
+        ? detectSubmodules(git("ls-tree", "-rz", range.headSha!))
+        : submodules,
       data,
     };
   });

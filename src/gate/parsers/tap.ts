@@ -19,7 +19,8 @@ export function looksLikeTap(text: string): boolean {
   const clean = stripVTControlCharacters(text);
   return (
     /^TAP version (?:13|14)\b/m.test(clean) ||
-    (/^\s*(?:not )?ok\s+\d+\s+-/m.test(clean) && /^\s*1\.\.\d+\s*$/m.test(clean))
+    (/^\s*(?:not )?ok\s+\d+\s+-/m.test(clean) &&
+      /^\s*1\.\.\d+\s*$/m.test(clean))
   );
 }
 
@@ -27,6 +28,42 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
   const text = redact(stripVTControlCharacters(rawText));
   if (!looksLikeTap(text)) return undefined;
 
+  const streams = text
+    .split(/(?=^TAP version (?:13|14)\b)/m)
+    .filter((b) => /^TAP version /.test(b));
+  if (streams.length > 1) {
+    const reports = streams.map(parseTap);
+    const combined = reports.find((r) => !!r);
+    if (!combined) return;
+    for (const r of reports) {
+      if (!r) {
+        combined.metricStatus = "partial";
+        continue;
+      }
+      if (r === combined) continue;
+      for (const k of [
+        "testsPassed",
+        "testsRan",
+        "testsSkipped",
+        "testsFailed",
+        "expectedFailures",
+        "suitesDetected",
+      ] as const)
+        combined[k] += r[k];
+      for (const k of [
+        "failedTestIds",
+        "executedTestIds",
+        "errorTestIds",
+      ] as const)
+        combined[k] = combined[k].concat(r[k]);
+      combined.failedTestDetails = combined.failedTestDetails.concat(
+        r.failedTestDetails,
+      );
+      combined.emptySuite ||= r.emptySuite;
+      if (r.metricStatus !== "complete") combined.metricStatus = "partial";
+    }
+    return combined;
+  }
   const lines = text.split(/\r?\n/);
   const nodes: TapNode[] = [];
   let inYaml = false;
@@ -67,7 +104,7 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
       continue;
     }
 
-    if (trimmed === "---" && lastNode) {
+    if (trimmed === "---" && lastNode && indent > lastNode.depth) {
       inYaml = true;
       yamlIndent = indent;
       continue;
@@ -103,13 +140,13 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
       continue;
     }
 
-    const result = /^(not )?ok\s+(\d+)(?:\s+-\s+(.*))?$/.exec(trimmed);
+    const result = /^(not )?ok\s+(\d+)(?:\s*-\s*(.*)|\s+(.*))?$/.exec(trimmed);
     if (result) {
       const ok = !result[1];
-      let rest = (result[3] ?? `test ${result[2]}`).trim();
+      let rest = (result[3] ?? result[4] ?? `test ${result[2]}`).trim();
       let skip = false;
       let todo = false;
-      const dir = /\s+#\s+(SKIP|TODO)\b(.*)$/i.exec(rest);
+      const dir = /(?:^|\s+)#\s+(SKIP|TODO)\b(.*)$/i.exec(rest);
       if (dir) {
         const kw = dir[1].toUpperCase();
         if (kw === "SKIP") skip = true;
@@ -140,7 +177,8 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
   const leaves = nodes.filter((n) => !n.isParent);
   const effective = leaves.length > 0 ? leaves : nodes;
 
-  if (!effective.length && !emptyPlan && !bailOut && !planSeen) return undefined;
+  if (!effective.length && !emptyPlan && !bailOut && !planSeen)
+    return undefined;
 
   let testsPassed = 0;
   let testsFailed = 0;
@@ -149,7 +187,10 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
   const rawFailures: TapNode[] = [];
 
   for (const n of effective) {
-    executedTestIds.push(n.location ? `${n.location}::${n.name}` : n.name);
+    const location = n.location
+      ?.replaceAll("\\", "/")
+      .replace(/:\d+(?::\d+)?$/, "");
+    executedTestIds.push(location ? `${location}::${n.name}` : n.name);
     if (n.skip || n.todo) testsSkipped++;
     else if (n.ok) testsPassed++;
     else {
@@ -194,7 +235,8 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
     effective.every(
       (n) => n.depth === 0 && /\.(?:[cm]?[jt]sx?)$/i.test(n.name),
     );
-  const isNodeEmptyFile = allFileOnly && (sawSuitesZero || hasSubtestsAtDepth.size === 0);
+  const isNodeEmptyFile =
+    allFileOnly && (sawSuitesZero || hasSubtestsAtDepth.size === 0);
 
   if (isNodeEmptyFile) {
     return {
@@ -227,7 +269,8 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
     errorTestIds: [],
     failedTestDetails,
     failureIdConfidence: "high",
-    emptySuite: sawZeroTestsComment || (testsRan === 0 && (emptyPlan || !bailOut)),
+    emptySuite:
+      sawZeroTestsComment || (testsRan === 0 && (emptyPlan || !bailOut)),
     metricStatus: bailOut ? "partial" : "complete",
   };
 }

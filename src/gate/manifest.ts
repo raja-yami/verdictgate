@@ -62,13 +62,11 @@ export function checkManifest(
   for (const [gateName, expectedIds] of Object.entries(manifest.gates)) {
     if (!expectedIds.length) continue;
     const gate = byName.get(gateName);
-    if (!gate || !gate.executedTestIds || !gate.executedTestIds.length)
-      continue;
-    const ran = new Set(gate.executedTestIds);
+    const ran = new Set((gate?.executedTestIds ?? []).map(redact));
     const missing = expectedIds.filter((id) => !ran.has(id));
     if (missing.length > 0) {
       findings.push({
-        file: gate.cwd ?? ".",
+        file: gate?.cwd ?? ".",
         line: 1,
         rule: "MISSING_BASELINE_TESTS",
         severity: enforce ? "block" : "warn",

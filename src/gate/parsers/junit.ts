@@ -71,13 +71,31 @@ export function parseJunit(xml: string): ParsedTestReport | undefined {
   let i = 0;
   const len = xml.length;
   let suitesDetected = 0;
-  const seenSuites = new Set<string>();
+
   const seenCaseKeys = new Map<string, number>();
 
   let currentSuiteName = "";
-  let inSuite = false;
-  let suiteHasCases = false;
-  let suiteAttrCounts = { tests: 0, failures: 0, errors: 0, skipped: 0 };
+  const suiteStack: {
+    name: string;
+    start: number;
+    child: boolean;
+    attr: Record<string, string>;
+  }[] = [];
+  const finishSuite = () => {
+    const frame = suiteStack.pop();
+    if (!frame) return;
+    currentSuiteName = suiteStack.at(-1)?.name ?? "";
+    if (frame.child) return;
+    suitesDetected++;
+    if (testsRan !== frame.start) return;
+    const n = (k: string) => Math.max(0, Number(frame.attr[k]) || 0);
+    const failed = n("failures") + n("errors"),
+      skipped = n("skipped");
+    testsRan += n("tests");
+    testsFailed += failed;
+    testsSkipped += skipped;
+    testsPassed += Math.max(0, n("tests") - failed - skipped);
+  };
 
   let currentCase: {
     name: string;
@@ -104,7 +122,7 @@ export function parseJunit(xml: string): ParsedTestReport | undefined {
 
   const flushCase = () => {
     if (!currentCase) return;
-    suiteHasCases = true;
+
     const c = currentCase;
     currentCase = null;
     const baseName = c.name || "unnamed";
@@ -161,8 +179,16 @@ export function parseJunit(xml: string): ParsedTestReport | undefined {
       i = end < 0 ? len : end + 1;
       continue;
     }
-    const gt = xml.indexOf(">", lt + 1);
-    if (gt < 0) break;
+    let gt = lt + 1,
+      quote = "";
+    for (; gt < len; gt++) {
+      const c = xml[gt];
+      if (quote) {
+        if (c === quote) quote = "";
+      } else if (c === "'" || c === '"') quote = c;
+      else if (c === ">") break;
+    }
+    if (gt === len) break;
     const rawTag = xml.slice(lt + 1, gt).trim();
     i = gt + 1;
 
@@ -180,58 +206,21 @@ export function parseJunit(xml: string): ParsedTestReport | undefined {
 
     if (isClose) {
       if (tagName === "testcase") flushCase();
-      else if (tagName === "testsuite") {
-        if (!suiteHasCases && inSuite && suiteAttrCounts.tests > 0) {
-          testsRan += suiteAttrCounts.tests;
-          testsFailed += suiteAttrCounts.failures + suiteAttrCounts.errors;
-          testsSkipped += suiteAttrCounts.skipped;
-          testsPassed += Math.max(
-            0,
-            suiteAttrCounts.tests -
-              suiteAttrCounts.failures -
-              suiteAttrCounts.errors -
-              suiteAttrCounts.skipped,
-          );
-        }
-        inSuite = false;
-        currentSuiteName = "";
-        suiteHasCases = false;
-      }
+      else if (tagName === "testsuite") finishSuite();
       continue;
     }
-
     const attrs = parseAttrs(attrStr);
     if (tagName === "testsuite") {
-      currentSuiteName = attrs.name ?? `suite-${suitesDetected + 1}`;
-      const suiteId = `${currentSuiteName}:${attrs.file ?? ""}:${suitesDetected}`;
-      if (!seenSuites.has(suiteId)) {
-        seenSuites.add(suiteId);
-        suitesDetected++;
-      }
-      inSuite = true;
-      suiteHasCases = false;
-      suiteAttrCounts = {
-        tests: Number(attrs.tests ?? 0) || 0,
-        failures: Number(attrs.failures ?? 0) || 0,
-        errors: Number(attrs.errors ?? 0) || 0,
-        skipped: Number(attrs.skipped ?? 0) || 0,
-      };
-      if (isSelfClose) {
-        if (suiteAttrCounts.tests > 0) {
-          testsRan += suiteAttrCounts.tests;
-          testsFailed += suiteAttrCounts.failures + suiteAttrCounts.errors;
-          testsSkipped += suiteAttrCounts.skipped;
-          testsPassed += Math.max(
-            0,
-            suiteAttrCounts.tests -
-              suiteAttrCounts.failures -
-              suiteAttrCounts.errors -
-              suiteAttrCounts.skipped,
-          );
-        }
-        inSuite = false;
-        currentSuiteName = "";
-      }
+      const parent = suiteStack.at(-1);
+      if (parent) parent.child = true;
+      currentSuiteName = attrs.name ?? "suite-" + (suitesDetected + 1);
+      suiteStack.push({
+        name: currentSuiteName,
+        attr: attrs,
+        start: testsRan,
+        child: false,
+      });
+      if (isSelfClose) finishSuite();
     } else if (tagName === "testcase") {
       flushCase();
       currentCase = {

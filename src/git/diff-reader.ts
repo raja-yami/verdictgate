@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { spawnSync, execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { parse } from "./hunk-parser";
 import { batchReadObjects } from "./batch";
@@ -40,7 +40,8 @@ function readWorktree(path: string): {
 } {
   try {
     const stat = lstatSync(path);
-    if (!stat.isFile()) return { exists: true, size: stat.size, isBinary: false };
+    if (!stat.isFile())
+      return { exists: true, size: stat.size, isBinary: false };
     const buf = readFileSync(path);
     const isBinary = buf.subarray(0, 8192).includes(0);
     if (stat.size > max || isBinary) {
@@ -116,8 +117,7 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
       "--name-status",
       "-z",
     ).split("\0");
-    const beforeRev =
-      range?.start ?? (stage ? (range?.headSha ?? "HEAD") : "");
+    const beforeRev = range?.start ?? (stage ? (range?.headSha ?? "HEAD") : "");
     const afterRev = range?.start
       ? range.headSha!
       : (range?.treeSha ?? (stage ? "" : null));
@@ -146,7 +146,12 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
         relevant,
       });
       if (relevant && kind !== "A") batchSpecs.push(beforeRev + ":" + old);
-      if (afterRev !== null && kind !== "D" && (relevant || (kind === "A" && !ARCHIVE_RE.test(file) && !source.test(file)))) {
+      if (
+        afterRev !== null &&
+        kind !== "D" &&
+        (relevant ||
+          (kind === "A" && !ARCHIVE_RE.test(file) && !source.test(file)))
+      ) {
         batchSpecs.push(afterRev + ":" + file);
       }
     }
@@ -226,12 +231,26 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
   ): { text?: string; size?: number; isBinary: boolean } => {
     if (rev === null) {
       const wt = readWorktree(path);
-      return { text: wt.text, size: wt.exists ? wt.size : undefined, isBinary: wt.isBinary };
+      return {
+        text: wt.text,
+        size: wt.exists ? wt.size : undefined,
+        isBinary: wt.isBinary,
+      };
     }
     const obj = objects.get(rev + ":" + path);
-    if (!obj || !obj.exists) return { text: undefined, isBinary: false };
+    if (!obj || !obj.exists || obj.type !== "blob")
+      return { text: undefined, isBinary: false };
     if (!obj.data || obj.size > max) {
-      return { text: undefined, size: obj.size, isBinary: true };
+      const sample = spawnSync("git", ["cat-file", "blob", rev + ":" + path], {
+        maxBuffer: 8192,
+      }).stdout;
+      if (!sample || sample.length < Math.min(8192, obj.size))
+        throw Error("Cannot sample Git blob " + path);
+      return {
+        text: undefined,
+        size: obj.size,
+        isBinary: sample.subarray(0, 8192).includes(0),
+      };
     }
     const isBinary = obj.data.subarray(0, 8192).includes(0);
     return {
@@ -327,6 +346,8 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
       const bRows = old !== file ? (byFile?.get(old) ?? []) : [];
       rows = [...bRows, ...aRows].map((r) => ({ ...r }));
     }
+    if (kind === "R" && !protectedPath.test(old))
+      for (const row of rows) if (!row.added) row.file = file;
     if (!rows.length && protectedPath.test(file))
       rows.push(synthetic(file, true));
 

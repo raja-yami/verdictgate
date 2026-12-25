@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type {
   Category,
@@ -7,7 +7,7 @@ import type {
   GateResult,
   PackageCoverage,
 } from "../types";
-import { normalizePath } from "./../scanner/glob";
+import { matchGlob, normalizePath } from "./../scanner/glob";
 import { failed } from "../reporter/receipt";
 
 const MANIFESTS = [
@@ -31,13 +31,38 @@ export function findPackageForFile(
   file: string,
   repoRoot: string,
   declaredDirs: Set<string>,
+  allow: string[] = [],
 ): string {
   const norm = normalizePath(file);
   let dir = dirname(norm).replaceAll("\\", "/");
   if (dir === ".") dir = "";
   while (dir) {
     if (declaredDirs.has(dir)) return dir;
-    if (MANIFESTS.some((m) => existsSync(join(repoRoot, dir, m)))) return dir;
+    if (
+      MANIFESTS.some((m) => {
+        const path = join(repoRoot, dir, m);
+        if (allow.some((p) => matchGlob(p, dir + "/" + m)) || !existsSync(path))
+          return false;
+        if (m !== "package.json") return true;
+        try {
+          const obj = JSON.parse(readFileSync(path, "utf8"));
+          return [
+            "scripts",
+            "dependencies",
+            "devDependencies",
+            "peerDependencies",
+            "optionalDependencies",
+            "main",
+            "exports",
+            "bin",
+            "workspaces",
+          ].some((k) => k in obj);
+        } catch {
+          return true;
+        }
+      })
+    )
+      return dir;
     const parent = dirname(dir).replaceAll("\\", "/");
     if (parent === dir || parent === ".") break;
     dir = parent;
@@ -63,8 +88,17 @@ export function computePackageCoverage(
   }
 
   const changedSet = new Set<string>();
+  const attribution = new Map<string, string>();
   for (const file of changedFiles) {
-    changedSet.add(findPackageForFile(file, repoRoot, declaredDirs));
+    if (config.allowlist.some((p) => matchGlob(p, file))) continue;
+    const pkg = findPackageForFile(
+      file,
+      repoRoot,
+      declaredDirs,
+      config.allowlist,
+    );
+    attribution.set(file, pkg);
+    changedSet.add(pkg);
   }
   if (changedSet.size === 0) changedSet.add("root");
   const changedPackages = [...changedSet].sort();
@@ -82,11 +116,13 @@ export function computePackageCoverage(
     ? config.requiredGates
     : ["test"];
   const coveredByCategory = new Map<Category, Set<string>>();
+  const rootRan = new Set<Category>();
   for (const g of gates) {
-    if (!g.category || failed(g)) continue;
-    const targets = g.packages?.length
-      ? g.packages
-      : [normalizePackage(g.cwd)];
+    if (!g.category) continue;
+    const targets = g.packages?.length ? g.packages : [normalizePackage(g.cwd)];
+    if (targets.some((p) => p === "*" || normalizePackage(p) === "root"))
+      rootRan.add(g.category);
+    if (failed(g)) continue;
     let set = coveredByCategory.get(g.category);
     if (!set) {
       set = new Set<string>();
@@ -94,7 +130,11 @@ export function computePackageCoverage(
     }
     for (const t of targets) {
       if (t === "*") {
-        for (const cp of changedPackages) set.add(cp);
+        const paths = config.gates?.find((step) => step.name === g.name)?.paths;
+        if (paths?.length) {
+          for (const [f, pkg] of attribution)
+            if (paths.some((p) => matchGlob(p, f))) set.add(pkg);
+        } else for (const cp of changedPackages) set.add(cp);
       } else {
         set.add(normalizePackage(t));
       }
@@ -121,17 +161,11 @@ export function computePackageCoverage(
   }
 
   const requireChanged = config.coverage?.requireChangedPackages === true;
-  const rootTestGateRan = gates.some(
-    (g) =>
-      g.category === "test" &&
-      (g.packages?.length ? g.packages : [normalizePackage(g.cwd)]).some(
-        (p) => p === "*" || normalizePackage(p) === "root",
-      ),
-  );
+  const rootCovered = requiredForPkg.every((cat) => rootRan.has(cat));
   const onlyRootCoveredOrNoRunner =
     unverifiedPackages.length === 1 &&
     unverifiedPackages[0] === "root" &&
-    (noTestGateEmitted || rootTestGateRan) &&
+    ((noTestGateEmitted && !config.requiredGates?.length) || rootCovered) &&
     !requireChanged;
 
   if (unverifiedPackages.length > 0 && !onlyRootCoveredOrNoRunner) {
