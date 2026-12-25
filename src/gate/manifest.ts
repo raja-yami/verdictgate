@@ -22,7 +22,11 @@ export function loadManifest(
     typeof data !== "object" ||
     data.schemaVersion !== 1 ||
     !data.gates ||
-    typeof data.gates !== "object"
+    typeof data.gates !== "object" ||
+    Array.isArray(data.gates) ||
+    !Object.values(data.gates).every(
+      (ids) => Array.isArray(ids) && ids.every((id) => typeof id === "string"),
+    )
   ) {
     throw Error("Invalid manifest " + path);
   }

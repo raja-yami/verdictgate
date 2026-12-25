@@ -43,13 +43,26 @@ export function noopChanges(before: string, after: string): string[] {
   }
 }
 
+// Compare newly introduced shell operations, ignoring quoted argument text.
+function scriptRisks(script: string) {
+  const text = script.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "ARG");
+  const risks = new Map<string, number>();
+  for (const match of text.matchAll(
+    /(?:\|\||;|(?<![&>])&(?!&))\s*(echo|printf|true|:|exit\s+(?:\/b\s+)?0)(?=$|[\s;&|>])|(?:^|[\s;&|])(exit\s+\/b\s+0)(?=$|[\s;&|>])|(?:^|\s)(--passWithNoTests|--deselect|-t|--test-name-pattern|--grep)(?=$|[\s=;&|])/gi,
+  )) {
+    const key = (match[1] ?? match[2] ?? match[3])
+      .toLowerCase()
+      .replace(/\s+/g, " ");
+    risks.set(key, (risks.get(key) ?? 0) + 1);
+  }
+  return risks;
+}
 export function suspectScript(command: string, prior = "") {
   const cmd = command.trim();
-  if (
-    /^(?:echo\b[^&|;]*|true|exit\s+0|:)\s*;?$/i.test(cmd) ||
-    /(?:\|\||;)\s*(?:true|exit\s+0|:)(?=\s|;|$)/.test(cmd)
-  )
-    return true;
+  const existing = scriptRisks(prior);
+  for (const [key, count] of scriptRisks(cmd))
+    if (count > (existing.get(key) ?? 0)) return true;
+  if (/^(?:echo\b[^&|;]*|true|exit\s+0|:)\s*;?$/i.test(cmd)) return true;
   const inline = /\b(?:node\s+(?:-e|--eval)|python(?:3)?\s+-c)(?:\s+|=)/i;
   if (
     inline.test(cmd) &&

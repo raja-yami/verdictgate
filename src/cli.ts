@@ -270,48 +270,11 @@ async function main() {
   if (range.treeSha && !git("ls-files", "--stage", "-z")) {
     throw Error("Empty Git index");
   }
-  if (
+  const emptyDiff =
     (range.treeSha || range.baseSha) &&
     !dirtyConfig &&
-    changedFiles.length === 0 &&
-    sets.length === 0
-  ) {
-    const external = options.get("--config");
-    const configSource = external
-      ? "external"
-      : existsSync(".verdictgate.json")
-        ? "repo"
-        : "default";
-    const emptyNote = range.treeSha
-      ? "No staged changes"
-      : "No changes against base";
-    const data = receipt(mode, [], [], flags.has("--strict"), emptyNote, 0);
-    const v2Opts: SchemaV2Options = {
-      version: __VERSION__,
-      scope: scopeVal,
-      head,
-      strict: flags.has("--strict"),
-      evidenceFresh: true,
-      diffSha256,
-      workingTreeClean,
-      executionSource,
-      configSource,
-      baseSha: range.baseSha ?? null,
-      headSha: range.headSha ?? null,
-      treeSha: range.treeSha ?? null,
-      skipped,
-      submodulesDetected: detectSubmodules(
-        range.baseSha
-          ? git("ls-tree", "-rz", range.headSha!)
-          : git("ls-files", "--stage", "-z"),
-      ),
-      parseConfidence: "structural",
-    };
-    writeAudit(data, v2Opts);
-    report(data, scopeName, range.treeSha, v2Opts);
-    return;
-  }
-
+    !changedFiles.length &&
+    !sets.length;
   const result = await snapshot(range.treeSha, async (submodules) => {
     const unsafe = sets.some((rows) =>
       rows.some((r) => /^\.verdictgate\.json$/i.test(r.file)),
@@ -326,6 +289,68 @@ async function main() {
       unsafe && !external
         ? { allowlist: [], timeoutMs: 60000 }
         : config(external);
+    const manifestPath = settings.manifest?.path ?? DEFAULT_MANIFEST_PATH;
+    // Custom manifests may not have a source extension or any textual diff rows.
+    const canonical = (name: string) =>
+      resolve(name.replaceAll("\\", "/")).toLowerCase();
+    const protectedManifests = new Set(
+      [DEFAULT_MANIFEST_PATH, manifestPath].map(canonical),
+    );
+    const required =
+      flags.has("--check-manifest") || settings.manifest?.enforce === true;
+    // Read before starting any gate, from the same snapshot as the configuration.
+    let manifest: ReturnType<typeof loadManifest>;
+    if (
+      required ||
+      (!emptyDiff && !fast && !unsafe && existsSync(manifestPath))
+    ) {
+      try {
+        manifest = loadManifest(manifestPath);
+      } catch (error) {
+        // An invalid edit must still reach the protected-path finding.
+        if (
+          !required &&
+          !changedFiles.some(
+            (file) => canonical(file) === canonical(manifestPath),
+          )
+        )
+          throw error;
+      }
+    }
+    const missingManifest: import("./types").CheatFinding[] =
+      required && !manifest
+        ? [
+            {
+              file: manifestPath,
+              line: 1,
+              rule: "MISSING_BASELINE_TESTS",
+              severity: "block",
+              message: "Baseline manifest is missing, unreadable or invalid",
+            },
+          ]
+        : [];
+    if (emptyDiff) {
+      const note = range.treeSha
+        ? "No staged changes"
+        : "No changes against base";
+      return {
+        configSource,
+        packageCoverage: undefined,
+        parseConfidence: "structural" as const,
+        evidenceFresh: true,
+        submodulesDetected: range.baseSha
+          ? detectSubmodules(git("ls-tree", "-rz", range.headSha!))
+          : submodules,
+        data: receipt(
+          mode,
+          missingManifest,
+          [],
+          flags.has("--strict"),
+          note,
+          0,
+        ),
+      };
+    }
     for (let i = skipped.length - 1; i >= 0; i--)
       if (settings.allowlist.some((p) => matchGlob(p, skipped[i])))
         skipped.splice(i, 1);
@@ -356,6 +381,20 @@ async function main() {
       if (res.parseConfidence === "heuristic") parseConfidence = "heuristic";
       return res.findings;
     });
+    for (const file of changedFiles) {
+      if (
+        protectedManifests.has(canonical(file)) &&
+        !findings.some(
+          (f) => f.file === file && f.rule === "VERDICTGATE_TAMPERED",
+        )
+      )
+        findings.push({
+          file,
+          line: 1,
+          rule: "VERDICTGATE_TAMPERED",
+          severity: "block",
+        });
+    }
     const maxBinaryBytes = settings.hygiene?.maxBinaryBytes ?? 524288;
     if (settings.rules?.LARGE_BINARY_OR_ARCHIVE !== "off") {
       for (const meta of addedFileMeta) {
@@ -443,25 +482,17 @@ async function main() {
       );
       packageCoverage = cov.coverage;
       findings.push(...cov.findings);
-      const manifestPath = settings.manifest?.path ?? DEFAULT_MANIFEST_PATH;
-      const shouldCheckManifest =
-        flags.has("--check-manifest") ||
-        settings.manifest?.enforce === true ||
-        existsSync(manifestPath);
-      if (shouldCheckManifest) {
-        const manifest = loadManifest(manifestPath);
-        if (manifest) {
-          findings.push(
-            ...checkManifest(
-              manifest,
-              gates,
-              flags.has("--strict") || settings.manifest?.enforce === true,
-            ),
-          );
-        }
-      }
+      if (manifest)
+        findings.push(
+          ...checkManifest(
+            manifest,
+            gates,
+            flags.has("--strict") || settings.manifest?.enforce === true,
+          ),
+        );
     }
     findings = applyWaivers(findings, settings.waivers);
+    findings.push(...missingManifest);
     const note =
       [
         unsafe

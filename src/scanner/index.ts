@@ -157,6 +157,34 @@ export function scanWithMeta(
       const k = owner(ap, a.line);
       remaining.set(k, (remaining.get(k) ?? 0) + 1);
     }
+    // Pair renamed tests only when their assertion sequences are unchanged.
+    // Existing names cannot donate assertions to another test or helper.
+    const namesBefore = new Set(bp.tests.map((t) => t.name));
+    const namesAfter = new Set(ap.tests.map((t) => t.name));
+    const signature = (p: ParsedFile, t: ParsedFile["tests"][number]) =>
+      JSON.stringify(
+        p.assertions
+          .filter((a) => a.line >= t.line && a.line <= t.endLine)
+          .map((a) => a.raw),
+      );
+    const renamed = new Map<string, number>();
+    for (const t of ap.tests) {
+      if (namesBefore.has(t.name)) continue;
+      const key = signature(ap, t);
+      renamed.set(key, (renamed.get(key) ?? 0) + 1);
+    }
+    for (const t of bp.tests) {
+      if (namesAfter.has(t.name) || !renamed.size) continue;
+      const key = signature(bp, t);
+      if (!renamed.get(key)) continue;
+      renamed.set(key, renamed.get(key)! - 1);
+      remaining.set(
+        t.name,
+        (remaining.get(t.name) ?? 0) +
+          bp.assertions.filter((a) => a.line >= t.line && a.line <= t.endLine)
+            .length,
+      );
+    }
     // Reserve retained cases before assigning replacements to changed rows.
     const removed = new Set(
       rows
@@ -273,7 +301,13 @@ export function scanWithMeta(
       if (assertion.test(block.split("}")[0]) && !hits.length)
         flag("TRIVIAL_ASSERTION");
     }
-    if (skip.test(code)) flag("TEST_SKIPPED");
+    const bracketSkip = Array.from(
+      code.matchAll(/\b(?:it|test)\s*\[\s*""\s*\]/g),
+    ).some((m) => {
+      const idx = code.slice(0, m.index).match(/""/g)?.length ?? 0;
+      return /^["']skip["']$/.test(r.literals[idx] ?? "");
+    });
+    if (skip.test(code) || bracketSkip) flag("TEST_SKIPPED");
     if (/\b(catch|except)\b/.test(code)) {
       let block = code;
       let anyFresh = !r.reformatted;
@@ -304,6 +338,35 @@ export function scanWithMeta(
     if (allow.some((p) => matchGlob(p, file))) continue;
     const bp = parsedBefore.get(file)!;
     const ap = parsedAfter.get(file)!;
+    // Git may retain an assertion as context when its enclosing function changes.
+    const pairs = new Map<string, typeof bp.tests>();
+    for (const t of bp.tests) {
+      const list = pairs.get(t.name) ?? [];
+      list.push(t);
+      pairs.set(t.name, list);
+    }
+    const count = (p: ParsedFile, t: ParsedFile["tests"][number]) =>
+      p.assertions.filter((a) => a.line >= t.line && a.line <= t.endLine)
+        .length;
+    for (const t of ap.tests) {
+      const before = pairs.get(t.name)?.shift();
+      if (!before || count(bp, before) <= count(ap, t)) continue;
+      if (
+        !results.some(
+          (f) =>
+            f.file === file &&
+            f.rule === "ASSERTION_REMOVED" &&
+            f.line >= before.line &&
+            f.line <= before.endLine,
+        )
+      )
+        pushFinding({
+          file,
+          line: t.line,
+          rule: "ASSERTION_REMOVED",
+          severity: "block",
+        });
+    }
     const addedLines = addedLinesByFile.get(file);
     if (!addedLines) continue;
 

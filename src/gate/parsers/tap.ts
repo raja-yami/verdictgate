@@ -73,7 +73,8 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
   let emptyPlan = false;
   let hasSubtestsAtDepth = new Set<number>();
   let planSeen = false;
-  let planCount = 0;
+  let planCount = 0,
+    expected = 0;
   let sawZeroTestsComment = false;
   let sawSuitesZero = false;
 
@@ -124,10 +125,11 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
       continue;
     }
 
-    const plan = /^1\.\.(\d+)$/.exec(trimmed);
+    const plan = /^1\.\.(\d+)(?:\s+#.*)?$/.exec(trimmed);
     if (plan) {
       planSeen = true;
       planCount++;
+      if (indent === 0) expected = Math.max(expected, Number(plan[1]));
       if (indent === 0 && Number(plan[1]) === 0) {
         emptyPlan = true;
       }
@@ -174,6 +176,8 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
 
   // Secondary check: mark any node that precedes a deeper node? No, in TAP v13/14 subtests
   // are emitted *before* their parent `ok`/`not ok` summary line!
+  const partial =
+    bailOut || nodes.filter((n) => n.depth === 0).length < expected;
   const leaves = nodes.filter((n) => !n.isParent);
   const effective = leaves.length > 0 ? leaves : nodes;
 
@@ -252,7 +256,7 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
       failedTestDetails: [],
       failureIdConfidence: "low",
       emptySuite: true,
-      metricStatus: "complete",
+      metricStatus: partial ? "partial" : "complete",
     };
   }
 
@@ -271,6 +275,6 @@ export function parseTap(rawText: string): ParsedTestReport | undefined {
     failureIdConfidence: "high",
     emptySuite:
       sawZeroTestsComment || (testsRan === 0 && (emptyPlan || !bailOut)),
-    metricStatus: bailOut ? "partial" : "complete",
+    metricStatus: partial ? "partial" : "complete",
   };
 }

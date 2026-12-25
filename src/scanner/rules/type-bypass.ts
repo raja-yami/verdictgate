@@ -1,7 +1,7 @@
 import type { Rule } from "../../types";
 
 export const suppression =
-  /@ts-(?:ignore|nocheck|expect-error)|(?:type|pyright):\s*ignore|\bnoqa\b|eslint-disable/;
+  /@ts-(?:ignore|nocheck|expect-error)|(?:type|pyright):\s*ignore|\bnoqa\b|biome-ignore|eslint-disable/;
 export const cast = /\bas\s+(?:any\b|unknown\s+as\s+\w)/;
 
 const hardSuppression =
@@ -16,6 +16,13 @@ export function classifySuppression(
   if (!comment) return null;
   if (hardSuppression.test(comment)) return "TYPE_SUPPRESSION";
   let result: Rule | null = null;
+  for (const m of comment.matchAll(/\bbiome-ignore\b(?:[ \t]+([^\s:]+))?/g)) {
+    const id = m[1];
+    if (!id || id === "lint" || /\/noExplicitAny$/.test(id))
+      return "TYPE_SUPPRESSION";
+    if (id.startsWith("lint/") && !allowedLintDisables.includes(id))
+      result = "LINT_SUPPRESSION_SCOPED";
+  }
   for (const match of comment
     .replaceAll("*/", " ")
     .matchAll(

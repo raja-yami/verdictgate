@@ -4,12 +4,11 @@ import { lstatSync, readFileSync } from "node:fs";
 import { normalizePath } from "../scanner/glob";
 
 const CACHE_SEGMENTS = new Set([
-  "__pycache__",
+  "coverage",
   ".pytest_cache",
   ".mypy_cache",
   ".ruff_cache",
   ".tox",
-
   ".nyc_output",
   ".vitest",
 ]);
@@ -19,15 +18,14 @@ function isIgnoredForFreshness(
   ignoredExact: Set<string>,
 ): boolean {
   const norm = normalizePath(relPath);
-  if (
-    /^coverage\/|(?:^|\/)\.eslintcache$|\.tsbuildinfo$/i.test(norm) ||
-    ignoredExact.has(norm)
-  )
-    return true;
-  if (/\.(?:pyc|pyo)$/i.test(norm)) return true;
-  if (norm === ".coverage" || norm.endsWith("/.coverage")) return true;
+  if (ignoredExact.has(norm) || /\.(?:pyc|pyo)$/i.test(norm)) return true;
   const parts = norm.split("/");
-  return parts.some((p) => CACHE_SEGMENTS.has(p));
+  if (parts.includes("__pycache__")) return true;
+  for (const dir of parts.slice(0, -1)) {
+    if (/^(?:src|lib|app)$/i.test(dir)) return false;
+    if (CACHE_SEGMENTS.has(dir.toLowerCase())) return true;
+  }
+  return /(?:^|\/)\.(?:eslintcache|coverage)$|\.tsbuildinfo$/i.test(norm);
 }
 
 function safeGit(...args: string[]): string {

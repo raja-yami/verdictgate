@@ -2,7 +2,7 @@ export const source = /\.(?:[mc]?[jt]sx?|gs|pyi?)$/i;
 export const configuration =
   /(?:^|\/)(?:\.verdictgate\.json|tsconfig[^/]*\.json|\.eslintrc(?:\.\w+)?|(?:eslint|jest|vitest)\.config\.\w+|biome\.jsonc?|pyproject\.toml|ruff\.toml|mypy\.ini|\.flake8|package\.json)$/i;
 export const protectedPath =
-  /^(?:\.verdictgate\.json|\.agents\/skills\/verdictgate\/SKILL\.md|\.cursor\/rules\/verdictgate\.mdc|\.git\/hooks\/pre-commit)$/i;
+  /^(?:\.verdictgate(?:-manifest)?\.json|\.agents\/skills\/verdictgate\/SKILL\.md|\.cursor\/rules\/verdictgate\.mdc|\.git\/hooks\/pre-commit)$/i;
 const managed = /^(?:AGENTS|CLAUDE)\.md$/;
 function entry<T extends string>(
   id: T,

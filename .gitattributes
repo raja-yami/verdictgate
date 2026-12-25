@@ -4,3 +4,9 @@
 templates/** text eol=lf
 bin/** text eol=lf
 dist/** text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+LICENSE text eol=lf
+*.ts text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf

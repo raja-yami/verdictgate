@@ -17,7 +17,7 @@ npx verdictgate init --all --hook
 npx verdictgate check
 ```
 
-Hook memakai CLI dari PATH atau menggunakan npx secara offline dari instalasi lokal atau cache npm. Untuk instalasi permanen, gunakan `npm install -D verdictgate@0.3.1`.
+Hook memakai CLI dari PATH atau menggunakan npx secara offline dari instalasi lokal atau cache npm. Untuk instalasi permanen, gunakan `npm install -D verdictgate@0.3.2`.
 
 ## Instalasi dari sumber
 
@@ -160,14 +160,14 @@ Mendukung JS/TS/JSX/TSX/MJS/CJS, Google Apps Script (`.gs`), dan Python (`.py`, 
 | UNVERIFIED_PACKAGE | Peringatan | Paket anak berubah tanpa gate tes yang mencakupnya (blokir jika `coverage.requireChangedPackages: true`) |
 | REQUIRED_GATE_MISSING | Blokir | Kategori di `requiredGates` tidak dijalankan |
 | LARGE_BINARY_OR_ARCHIVE | Peringatan | File arsip baru atau biner baru melebihi `hygiene.maxBinaryBytes` |
-| MISSING_BASELINE_TESTS | Peringatan | Test ID pada manifest baseline tidak dijalankan |
+| MISSING_BASELINE_TESTS | Peringatan | ID baseline tidak dijalankan. Manifest wajib yang hilang atau tidak valid selalu memblokir pemeriksaan. |
 | STALE_EVIDENCE | Blokir | File repo berubah selama eksekusi gate |
 | CONFIG_WEAKENED | Blokir | Konfigurasi verifikasi dilemahkan |
 | VERDICTGATE_TAMPERED | Blokir | File/konfigurasi VerdictGate diubah |
 
 ## Batas yang tersisa
 
-Parser struktural VerdictGate adalah lexer/extractor ringan zero-dependency, bukan AST penuh berbasis compiler (`typescript`/`babel`/Python `ast`). Indireksi helper dinamis, metaprogramming, sintaks eksperimental yang gagal diparse (jatuh ke `parseConfidence: "heuristic"`), serta runner khusus tanpa output JUnit/TAP tetap memerlukan tinjauan. VerdictGate bukan pemeriksa kebenaran semantik atau kualitas visual UI. Lihat [catatan rilis 0.3.1](docs/release-v0.3.1.md).
+Parser struktural VerdictGate adalah lexer/extractor ringan zero-dependency, bukan AST penuh berbasis compiler (`typescript`/`babel`/Python `ast`). Indireksi helper dinamis, metaprogramming, sintaks eksperimental yang gagal diparse (jatuh ke `parseConfidence: "heuristic"`), serta runner khusus tanpa output JUnit/TAP tetap memerlukan tinjauan. VerdictGate bukan pemeriksa kebenaran semantik atau kualitas visual UI. Lihat [catatan rilis 0.3.2](docs/release-v0.3.2.md).
 
 ## Integrasi agen
 
@@ -188,3 +188,9 @@ npm pack
 ```
 
 `npm test` menjalankan seluruh suite Vitest dan tiga skenario Bluff Bench (Python 3 diperlukan). Tes integrasi menjalankan `dist/cli.js`. [Rencana awal](https://github.com/raja-yami/verdictgate/blob/main/plan.md) · [Lisensi MIT](LICENSE).
+
+## Kandidat 0.3.2
+
+Pemeriksaan mencakup perubahan skrip yang menyamarkan kegagalan, batas stdout dan stderr, integritas manifest, pemindahan assertion, serta kelengkapan plan TAP. Lihat [rincian 0.3.2](docs/release-v0.3.2.md).
+
+**Batas Windows (N5).** Proses turunan yang melepaskan diri melalui double-fork dapat bertahan setelah timeout. Dukungan Windows Job Object ditunda ke 0.4.0. Untuk mengurangi alarm palsu, anotasi parameter `: any` dan `expect(x).not.toBe(999999)` tidak diblokir hanya berdasarkan bentuknya.

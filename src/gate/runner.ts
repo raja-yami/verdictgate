@@ -72,8 +72,12 @@ export function run(
     child.stdin.end(native?.input);
     let timed = false;
     const outputLog = capture();
-    child.stdout.setEncoding("utf8").on("data", (v) => outputLog.record(0, v));
-    child.stderr.setEncoding("utf8").on("data", (v) => outputLog.record(1, v));
+    child.stdout
+      .setEncoding("utf8")
+      .on("data", (v) => outputLog.record(v, "stdout"));
+    child.stderr
+      .setEncoding("utf8")
+      .on("data", (v) => outputLog.record(v, "stderr"));
     let settled = false;
     const finishTimeout = () => {
       if (settled) return;
@@ -179,7 +183,11 @@ export function run(
           const parsed =
             parseStructuredReport(reportFormat, log) ??
             parseStructuredReport(reportFormat, output);
-          if (parsed && reportFormat === "auto") {
+          if (
+            parsed &&
+            parsed.metricStatus !== "partial" &&
+            reportFormat === "auto"
+          ) {
             const textMetrics = metrics(output);
             if (
               textMetrics &&
@@ -215,6 +223,12 @@ export function run(
           error = redact(
             "Failed: " + structured.failedTestIds.join(", "),
           ).slice(0, 140);
+        } else if (
+          test &&
+          exit === 0 &&
+          structured?.metricStatus === "partial"
+        ) {
+          error = "PARTIAL_TEST_OUTPUT";
         } else if (test && stats?.emptySuite && !stats.testsFailed) {
           error = "ZERO_TESTS";
         } else if (test && exit === 0) {
