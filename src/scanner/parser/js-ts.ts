@@ -43,23 +43,28 @@ const SHALLOW_MATCHERS = new Set([
   "not.toBeNull",
   "not.toBeUndefined",
 ]);
-const LITERAL_RE = /^(?:true|false|null|undefined|-?\d+(?:\.\d+)?|["'`].*["'`])$/s;
+const LITERAL_RE =
+  /^(?:true|false|null|undefined|-?\d+(?:\.\d+)?|["'`].*["'`])$/s;
 
 function tokenizeJs(src: string): { tokens: Tok[]; ok: boolean } {
   if (src.length > MAX_CHARS) return { tokens: [], ok: false };
   const tokens: Tok[] = [];
-  const text = src.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  let text = src.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   let i = 0;
   let line = 1;
   let ok = true;
   const tplBraceStack: number[] = [];
 
+  text = text.replace(
+    /(<[A-Za-z][^<>\n]*>)([^<>{}\n]+)(?=<\/)/g,
+    (_, tag, body) => tag + " ".repeat(body.length),
+  );
   const canStartRegex = () => {
     const prev = tokens.at(-1);
     if (!prev) return true;
     if (prev.kind === "punct")
       return ["(", "[", "{", ",", ";", ":"].includes(prev.value);
-    if (prev.kind === "op") return true;
+    if (prev.kind === "op") return !["!", "++", "--", ">"].includes(prev.value);
     if (prev.kind === "id") return REGEX_PREV_KEYWORDS.has(prev.value);
     return false;
   };
@@ -160,7 +165,7 @@ function tokenizeJs(src: string): { tokens: Tok[]; ok: boolean } {
       continue;
     }
     // Regex literal
-    if (ch === "/" && canStartRegex()) {
+    if (ch === "/" && text[i - 1] !== "<" && canStartRegex()) {
       const start = i++;
       const startLine = line;
       let inClass = false;
@@ -268,9 +273,19 @@ function tokenizeJs(src: string): { tokens: Tok[]; ok: boolean } {
     }
     const two = text.slice(i, i + 2);
     if (
-      ["==", "!=", "<=", ">=", "=>", "&&", "||", "??", "?.", "++", "--"].includes(
-        two,
-      )
+      [
+        "==",
+        "!=",
+        "<=",
+        ">=",
+        "=>",
+        "&&",
+        "||",
+        "??",
+        "?.",
+        "++",
+        "--",
+      ].includes(two)
     ) {
       tokens.push({
         kind: two === "=>" || two === "?." ? "punct" : "op",
@@ -398,7 +413,29 @@ export function parseJsTs(src: string): ParsedFile {
         if (cur.value === ";") break;
         if (cur.kind === "str") {
           const mod = cur.value.slice(1, -1);
-          if (mod === "node:assert" || mod === "node:assert/strict" || mod === "assert") {
+          if (
+            mod === "node:assert" ||
+            mod === "node:assert/strict" ||
+            mod === "assert"
+          ) {
+            for (let k = i + 1; k < j; k++)
+              if (
+                [
+                  "strictEqual",
+                  "deepStrictEqual",
+                  "ok",
+                  "throws",
+                  "rejects",
+                  "equal",
+                ].includes(tokens[k].value)
+              ) {
+                aliases.set(
+                  tokens[k + 1]?.value === "as"
+                    ? tokens[k + 2].value
+                    : tokens[k].value,
+                  tokens[k].value,
+                );
+              }
             // Scan import clause between i+1 and j-1
             for (let k = i + 1; k < j; k++) {
               if (
@@ -406,7 +443,8 @@ export function parseJsTs(src: string): ParsedFile {
                 tokens[k].value === "as" &&
                 tokens[k + 1]?.kind === "id"
               ) {
-                aliases.set(tokens[k + 1].value, "assert");
+                if (!aliases.has(tokens[k + 1].value))
+                  aliases.set(tokens[k + 1].value, "assert");
               } else if (
                 k === i + 1 &&
                 tokens[k].kind === "id" &&
@@ -436,13 +474,35 @@ export function parseJsTs(src: string): ParsedFile {
     if (t.kind !== "id") continue;
     // Skip property access like foo.assert or foo.test (except test.only / test.skip etc.)
     const prev = tokens[i - 1];
-    if (prev?.value === ".") continue;
+    if (
+      prev?.value === "." &&
+      t.value === "should" &&
+      tokens[i + 1]?.value === "."
+    ) {
+      assertions.push({
+        line: t.line,
+        endLine: t.line,
+        callee: "should",
+        strength: "neutral",
+        trivial: false,
+        raw: "should",
+      });
+      continue;
+    }
+    if (
+      prev?.value === "." &&
+      !(t.value === "assert" && tokens[i - 2]?.value === "t")
+    )
+      continue;
 
     // Test declaration: test(...) / it(...) / test.only(...) / test.skip(...)
     if (t.value === "test" || t.value === "it") {
       let mod = "";
       let openIdx = i + 1;
-      if (tokens[openIdx]?.value === "." && tokens[openIdx + 1]?.kind === "id") {
+      if (
+        tokens[openIdx]?.value === "." &&
+        tokens[openIdx + 1]?.kind === "id"
+      ) {
         mod = tokens[openIdx + 1].value;
         openIdx += 2;
       }
@@ -467,11 +527,13 @@ export function parseJsTs(src: string): ParsedFile {
               );
               if (fParen > 0) {
                 const fParenClose = matchClosing(tokens, fParen, "(", ")");
-                if (
-                  fParenClose > 0 &&
-                  tokens[fParenClose + 1]?.value === "{"
-                ) {
-                  const bClose = matchClosing(tokens, fParenClose + 1, "{", "}");
+                if (fParenClose > 0 && tokens[fParenClose + 1]?.value === "{") {
+                  const bClose = matchClosing(
+                    tokens,
+                    fParenClose + 1,
+                    "{",
+                    "}",
+                  );
                   if (bClose === fParenClose + 2) emptyBody = true;
                 }
               }
@@ -492,10 +554,20 @@ export function parseJsTs(src: string): ParsedFile {
     }
 
     // Assertion: expect(...).matcher(...)
-    if (t.value === "expect" && tokens[i + 1]?.value === "(") {
-      const closeIdx = matchClosing(tokens, i + 1, "(", ")");
+    if (t.value === "expect") {
+      let open = i + 1;
+      if (tokens[open]?.value === "<")
+        open = matchClosing(tokens, open, "<", ">") + 1;
+      if (tokens[open]?.value === "?.") open++;
+      if (
+        tokens[open]?.value === "." &&
+        ["poll", "soft"].includes(tokens[open + 1]?.value)
+      )
+        open += 2;
+      if (tokens[open]?.value !== "(") continue;
+      const closeIdx = matchClosing(tokens, open, "(", ")");
       if (closeIdx < 0) continue;
-      const expectArgs = splitArgs(tokens, i + 1, closeIdx);
+      const expectArgs = splitArgs(tokens, open, closeIdx);
       const target = expectArgs[0];
       let j = closeIdx + 1;
       const chain: string[] = [];
@@ -538,12 +610,14 @@ export function parseJsTs(src: string): ParsedFile {
     }
 
     // Assertion: assert(...) or assert.equal(...) or alias
-    const isAssert =
-      t.value === "assert" || aliases.get(t.value) === "assert";
+    const isAssert = t.value === "assert" || aliases.has(t.value);
     if (isAssert) {
-      let method = "assert";
+      let method = aliases.get(t.value) ?? "assert";
       let openIdx = i + 1;
-      if (tokens[openIdx]?.value === "." && tokens[openIdx + 1]?.kind === "id") {
+      if (
+        tokens[openIdx]?.value === "." &&
+        tokens[openIdx + 1]?.kind === "id"
+      ) {
         method = tokens[openIdx + 1].value;
         openIdx += 2;
       }
@@ -561,8 +635,7 @@ export function parseJsTs(src: string): ParsedFile {
           method,
         ) &&
           !!target &&
-          target === rhs &&
-          isSimpleLiteral(target));
+          target === rhs);
       assertions.push({
         line: t.line,
         endLine: tokens[closeIdx].endLine,

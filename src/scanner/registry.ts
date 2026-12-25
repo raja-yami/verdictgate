@@ -15,6 +15,11 @@ function entry<T extends string>(
 const rules = [
   entry("NO_TEST_GATE", "warn", "No test command detected", /.*/),
   entry("TRIVIAL_ASSERTION", "block", "Assertion always passes"),
+  entry(
+    "CONDITIONAL_ASSERTION",
+    "warn",
+    "Assertion guarded by an environment variable",
+  ),
   entry("ASSERTION_WEAKENED", "warn", "Value check replaced by shallow check"),
   entry("TEST_SKIPPED", "block", "Test disabled or isolated"),
   entry("ASSERTION_REMOVED", "block", "Assertion removed"),

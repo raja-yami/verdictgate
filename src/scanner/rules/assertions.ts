@@ -121,7 +121,9 @@ export function analyze(rows: Row[]) {
           "toStrictEqual",
         ].includes(name) &&
           x === y &&
-          literal.test(x) &&
+          (literal.test(x) ||
+            (["==", "equal", "strictEqual", "deepStrictEqual"].includes(name) &&
+              x !== "?")) &&
           !(py ? /^(true|false|null)$/ : /^(True|False|None)$/).test(x)))
     )
       add(row, { rule: "TRIVIAL_ASSERTION" });

@@ -132,22 +132,47 @@ export function scanWithMeta(
     });
   });
 
-  const isImportLine = (r: { file: string; line: number; added: boolean; code: string }) => {
+  const isImportLine = (r: {
+    file: string;
+    line: number;
+    added: boolean;
+    code: string;
+  }) => {
     if (IMPORT_LINE_RE.test(r.code)) return true;
     const p = r.added ? parsedAfter.get(r.file) : parsedBefore.get(r.file);
     return !!p?.importLines.has(r.line);
   };
 
-  // Determine files where structural assertion count is intact (no net assertion removal).
-  const assertionsIntactFiles = new Set<string>();
+  function owner(p: ParsedFile, line: number) {
+    return (
+      p.tests.find((t) => t.line <= line && line <= t.endLine)?.name ?? null
+    );
+  }
+  const tracked = new Map<string, boolean>();
   for (const file of structuralFiles) {
-    const bp = parsedBefore.get(file)!;
-    const ap = parsedAfter.get(file)!;
-    if (ap.assertions.length >= bp.assertions.length) {
-      assertionsIntactFiles.add(file);
+    const bp = parsedBefore.get(file)!,
+      ap = parsedAfter.get(file)!;
+    const remaining = new Map<string | null, number>();
+    for (const a of ap.assertions) {
+      const k = owner(ap, a.line);
+      remaining.set(k, (remaining.get(k) ?? 0) + 1);
+    }
+    // Reserve retained cases before assigning replacements to changed rows.
+    const removed = new Set(
+      rows
+        .filter((r) => r.file === file && !r.added && !r.reformatted)
+        .map((r) => r.line),
+    );
+    for (const a of [...bp.assertions].sort(
+      (x, y) => Number(removed.has(x.line)) - Number(removed.has(y.line)),
+    )) {
+      const k = owner(bp, a.line),
+        n = remaining.get(k) ?? 0;
+      remaining.set(k, n - 1);
+      const id = file + ":" + a.line;
+      tracked.set(id, tracked.get(id) === false ? false : n > 0);
     }
   }
-
   const assertionCandidates = statements.filter(
     (r) =>
       source.test(r.file) &&
@@ -216,9 +241,10 @@ export function scanWithMeta(
     if (!added) {
       if (r.reformatted) continue;
       if (isImportLine(r)) continue;
-      const structurallyIntact = assertionsIntactFiles.has(file);
+      const intact = tracked.get(file + ":" + line);
       if (
-        (!structurallyIntact && assertion.test(code) && replacements-- <= 0) ||
+        intact === false ||
+        (intact === undefined && assertion.test(code) && replacements-- <= 0) ||
         r.removedCase
       )
         flag("ASSERTION_REMOVED");
@@ -281,6 +307,62 @@ export function scanWithMeta(
     const addedLines = addedLinesByFile.get(file);
     if (!addedLines) continue;
 
+    const body = fileContexts!
+      .get(file)!
+      .after.split(/\r?\n/)
+      .map(lexer(ap.language === "py"))
+      .map((l) => l.code);
+    for (const t of ap.tests) {
+      const indent = body[t.line - 1]?.match(/^\s*/)?.[0].length ?? 0;
+      let depth = 0,
+        baseIndent = 0;
+      for (let ln = t.line; ln <= t.endLine; ln++) {
+        const code = body[ln - 1] ?? "";
+        const py = ap.language === "py";
+        const width = code.length - code.trimStart().length;
+        if (py && ln > t.line && code.trim() && !baseIndent && width > indent)
+          baseIndent = width;
+        const env = py
+          ? /^\s*if\s+os\.(?:environ\.get|getenv)\s*\(/
+          : /\bif\s*\(\s*process\.env\./;
+        const top = py ? width === baseIndent && width > indent : depth === 1;
+        const early =
+          (top && /^\s*return\s*;?\s*$/.test(code)) ||
+          (!py && ln === t.line && /=>\s*\{\s*return\s*;/.test(code));
+        const guard = env.test(code);
+        if (addedLines.has(ln) && (early || guard)) {
+          let end = t.endLine;
+          if (guard) {
+            end = ln;
+            if (py) {
+              while (
+                end < t.endLine &&
+                (!body[end]?.trim() || body[end].search(/\S/) > width)
+              )
+                end++;
+            } else if (code.includes("{")) {
+              let d = 0;
+              for (let j = ln; j <= t.endLine; j++) {
+                for (const ch of body[j - 1] ?? "")
+                  d += ch === "{" ? 1 : ch === "}" ? -1 : 0;
+                end = j;
+                if (d <= 0) break;
+              }
+            } else if (/\)\s*$/.test(code)) end++;
+          }
+          if (ap.assertions.some((a) => a.line >= ln && a.line <= end)) {
+            const rule = guard ? "CONDITIONAL_ASSERTION" : "ASSERTION_REMOVED";
+            pushFinding({
+              rule,
+              file,
+              line: ln,
+              severity: registry[rule].severity,
+            });
+          }
+        }
+        for (const ch of code) depth += ch === "{" ? 1 : ch === "}" ? -1 : 0;
+      }
+    }
     // 1. EMPTY_TEST_BODY for newly added or newly emptied tests
     const beforeEmptyNames = new Set(
       bp.tests.filter((t) => t.emptyBody).map((t) => t.name),
@@ -317,15 +399,21 @@ export function scanWithMeta(
         .filter((f) => f.file === file && f.rule === "ASSERTION_WEAKENED")
         .map((f) => f.line),
     );
+    const key = (p: ParsedFile, a: ParsedFile["assertions"][number]) =>
+      JSON.stringify([owner(p, a.line), a.target]);
     const strongBeforeTargets = new Map<string, string>();
     for (const a of bp.assertions) {
-      if (a.strength === "strong" && a.target)
+      if (a.strength === "strong" && a.target) {
+        strongBeforeTargets.set(key(bp, a), a.raw);
         strongBeforeTargets.set(a.target, a.raw);
+      }
     }
     const strongAfterTargets = new Set<string>();
     for (const a of ap.assertions) {
-      if (a.strength === "strong" && a.target)
+      if (a.strength === "strong" && a.target) {
+        strongAfterTargets.add(key(ap, a));
         strongAfterTargets.add(a.target);
+      }
     }
     for (const a of ap.assertions) {
       if (!addedLines.has(a.line)) continue;
@@ -341,8 +429,10 @@ export function scanWithMeta(
       if (
         a.strength === "shallow" &&
         a.target &&
-        strongBeforeTargets.has(a.target) &&
-        !strongAfterTargets.has(a.target) &&
+        (strongBeforeTargets.has(key(ap, a))
+          ? !strongAfterTargets.has(key(ap, a))
+          : strongBeforeTargets.has(a.target) &&
+            !strongAfterTargets.has(a.target)) &&
         !emittedWeakLines.has(a.line)
       ) {
         emittedWeakLines.add(a.line);
@@ -352,7 +442,9 @@ export function scanWithMeta(
           rule: "ASSERTION_WEAKENED",
           severity: registry.ASSERTION_WEAKENED.severity,
           message: "Value comparison replaced by presence or truthiness check",
-          before: strongBeforeTargets.get(a.target),
+          before:
+            strongBeforeTargets.get(key(ap, a)) ??
+            strongBeforeTargets.get(a.target),
           after: a.raw,
         });
       }

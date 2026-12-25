@@ -15,19 +15,24 @@ export function classifySuppression(
 ): Rule | null {
   if (!comment) return null;
   if (hardSuppression.test(comment)) return "TYPE_SUPPRESSION";
-  const match =
-    /\beslint-disable(?:-(?:next-line|line))?\b([^\r\n*]*)/i.exec(comment);
-  if (!match) return null;
-  const tail = match[1].split("--")[0].trim();
-  if (!tail) return "TYPE_SUPPRESSION";
-  const ruleIds = tail
-    .split(/[\s,]+/)
-    .map((r) => r.trim())
-    .filter((r) => /^[a-zA-Z@][\w/-]*$/.test(r));
-  if (!ruleIds.length) return "TYPE_SUPPRESSION";
-  if (ruleIds.some((r) => typeSafetyLintRule.test(r)))
-    return "TYPE_SUPPRESSION";
-  const allowed = new Set(allowedLintDisables);
-  if (ruleIds.every((r) => allowed.has(r))) return null;
-  return "LINT_SUPPRESSION_SCOPED";
+  let result: Rule | null = null;
+  for (const match of comment
+    .replaceAll("*/", " ")
+    .matchAll(
+      /\beslint-disable(?:-(?:next-line|line))?\b([\s\S]*?)(?=\beslint-disable\b|$)/gi,
+    )) {
+    const tail = match[1].split("--")[0].trim();
+    if (!tail) return "TYPE_SUPPRESSION";
+    const ruleIds = tail
+      .split(/[\s,]+/)
+      .map((r) => r.trim())
+      .filter((r) => /^[a-zA-Z@][\w/-]*$/.test(r));
+    if (!ruleIds.length) return "TYPE_SUPPRESSION";
+    if (ruleIds.some((r) => typeSafetyLintRule.test(r)))
+      return "TYPE_SUPPRESSION";
+    const allowed = new Set(allowedLintDisables);
+    if (!ruleIds.every((r) => allowed.has(r)))
+      result = "LINT_SUPPRESSION_SCOPED";
+  }
+  return result;
 }

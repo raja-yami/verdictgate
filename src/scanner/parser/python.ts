@@ -68,7 +68,10 @@ export function parsePython(src: string): ParsedFile {
     };
   }
 
-  const rawLines = src.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
+  const rawLines = src
+    .replaceAll("\r\n", "\n")
+    .replaceAll("\r", "\n")
+    .split("\n");
   const codeLines: string[] = [];
   let triple = "";
   for (const l of rawLines) {
@@ -116,7 +119,10 @@ export function parsePython(src: string): ParsedFile {
       let endIdx = idx;
       let full = trimmed;
       let d = parenDelta(trimmed);
-      while ((d > 0 || codeLines[endIdx].trimEnd().endsWith("\\")) && endIdx + 1 < codeLines.length) {
+      while (
+        (d > 0 || codeLines[endIdx].trimEnd().endsWith("\\")) &&
+        endIdx + 1 < codeLines.length
+      ) {
         endIdx++;
         full += " " + codeLines[endIdx].trim();
         d += parenDelta(codeLines[endIdx]);
@@ -128,6 +134,11 @@ export function parsePython(src: string): ParsedFile {
         line: lineNo,
         endLine: endIdx + 1,
         callee: "assert",
+        target: full
+          .replace(/^assert\s+/, "")
+          .split(/\s*(?:==|is\s+not\s+None\b)/)[0]
+          .trim(),
+        rhs: full.split(/==|is\s+not\s+/)[1]?.trim(),
         strength: isStrong ? "strong" : isShallow ? "shallow" : "neutral",
         trivial: isTrivial,
         raw: full,
@@ -143,17 +154,30 @@ export function parsePython(src: string): ParsedFile {
         full += " " + codeLines[endIdx].trim();
         d += parenDelta(codeLines[endIdx]);
       }
-      const isStrong = /^assert(?:Equal|AlmostEqual|DictEqual|ListEqual|SetEqual|In|Greater|Less)/.test(callee);
+      const isStrong =
+        /^assert(?:Equal|AlmostEqual|DictEqual|ListEqual|SetEqual|In|Greater|Less)/.test(
+          callee,
+        );
       const isShallow = /^assert(?:IsNotNone|True)$/.test(callee);
       assertions.push({
         line: lineNo,
         endLine: endIdx + 1,
         callee,
+        target: full
+          .slice(full.indexOf("(") + 1, full.lastIndexOf(")"))
+          .split(",")[0]
+          .trim(),
+        rhs: full
+          .slice(full.indexOf("(") + 1, full.lastIndexOf(")"))
+          .split(",")[1]
+          ?.trim(),
         strength: isStrong ? "strong" : isShallow ? "shallow" : "neutral",
         trivial: false,
         raw: full,
       });
-    } else if (/^with\s+(?:pytest\.raises|self\.assertRaises)\s*\(/.test(trimmed)) {
+    } else if (
+      /^with\s+(?:pytest\.raises|self\.assertRaises)\s*\(/.test(trimmed)
+    ) {
       assertions.push({
         line: lineNo,
         endLine: lineNo,
@@ -166,7 +190,7 @@ export function parsePython(src: string): ParsedFile {
 
     // Test function declarations: def test_*(...):
     const defMatch = /^(\s*)(?:async\s+)?def\s+(test_\w*)\s*\(/.exec(
-      rawLines[idx],
+      codeLines[idx],
     );
     if (defMatch) {
       const baseIndent = defMatch[1].length;
@@ -181,7 +205,8 @@ export function parsePython(src: string): ParsedFile {
       // Check for single-line suite after colon (e.g. `def test_add(self): self.assertEqual(2+2, 4)`)
       const sigCode = codeLines[sigEnd];
       const colonIdx = sigCode.lastIndexOf(":");
-      const inlineBody = colonIdx >= 0 ? sigCode.slice(colonIdx + 1).trim() : "";
+      const inlineBody =
+        colonIdx >= 0 ? sigCode.slice(colonIdx + 1).trim() : "";
       let hasMeaningful =
         inlineBody.length > 0 &&
         inlineBody !== "pass" &&
@@ -193,7 +218,11 @@ export function parsePython(src: string): ParsedFile {
         let j = sigEnd + 1;
         while (j < rawLines.length) {
           const raw = rawLines[j];
-          const t = raw.trim();
+          const t = codeLines[j].trim();
+          if (t === '""') {
+            j++;
+            continue;
+          }
           if (!t || t.startsWith("#")) {
             j++;
             continue;
