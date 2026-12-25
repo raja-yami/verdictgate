@@ -1,5 +1,6 @@
+import {contained} from "./path";
 import { existsSync, realpathSync } from "node:fs";
-import { relative, resolve } from "node:path";
+
 import { detect } from "./stack-detector";
 import { run } from "./runner";
 import { matchGlob } from "../scanner/glob";
@@ -9,15 +10,11 @@ import type { Config, GateResult } from "../types";
 function resolveSafeCwd(repoRoot: string, rawCwd?: string): string {
   const base = realpathSync(repoRoot);
   const rel = rawCwd?.trim() || ".";
-  const target = resolve(base, rel);
+  const target = contained(base,base,rel);
   if (!existsSync(target)) {
     throw Error("INFRA: Gate cwd not found: " + rel);
   }
   const realTarget = realpathSync(target);
-  const diff = relative(base, realTarget);
-  if (diff.startsWith("..") || /^([a-zA-Z]:|\/)/.test(diff)) {
-    throw Error("Gate cwd escapes repository root: " + rel);
-  }
   return realTarget;
 }
 
@@ -72,7 +69,7 @@ export async function execute(
           gate.category,
           undefined,
           {
-            cwd: resolvedCwd,
+            cwd: resolvedCwd,repoRoot,
             packages,
             reportFormat: gate.reportFormat,
             reportPath: gate.reportPath,

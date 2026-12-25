@@ -19,7 +19,9 @@ export function capture() {
     if (evidence.length + s.length > 131072) overflow = true;
     else evidence += s + "\n";
   }
+  let totalChars=0;
   function record(stream: number, chunk: string) {
+    totalChars+=chunk.length;
     const take = 24576 - head.length;
     head += chunk.slice(0, take);
     tail = (tail + chunk.slice(take)).slice(-49152);
@@ -31,7 +33,7 @@ export function capture() {
     record,
     finish() {
       buffers.forEach(line);
-      return { log: head + "\n" + tail, evidence, overflow };
+      const truncated=totalChars>73728;return {truncated,log:head+(truncated?"\n":"")+tail, evidence, overflow };
     },
   };
 }

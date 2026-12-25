@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { contained } from "./path";
 import { capture } from "./log";
 import { failureIds, distill } from "../reporter/distiller";
 import { metrics, zero } from "./zero-test-guard";
@@ -11,6 +11,7 @@ import { categoryOf, type Step } from "./stack-detector";
 
 export type RunOptions = {
   cwd?: string;
+  repoRoot?: string;
   packages?: string[];
   reportFormat?: ReportFormat;
   reportPath?: string | null;
@@ -48,9 +49,11 @@ export function run(
   const start = Date.now();
   const baseCwd = opts?.cwd ?? process.cwd();
   const fullReportPath = opts?.reportPath
-    ? resolve(baseCwd, opts.reportPath)
+    ? contained(opts.repoRoot ?? process.cwd(), baseCwd, opts.reportPath)
     : undefined;
-  const preReport = fullReportPath ? reportSignature(fullReportPath) : undefined;
+  const preReport = fullReportPath
+    ? reportSignature(fullReportPath)
+    : undefined;
 
   return new Promise((resolveRun, reject) => {
     const win = process.platform === "win32";
@@ -117,144 +120,172 @@ export function run(
       reject(e);
     });
     child.on("close", (exit) => {
-      clearTimeout(timer);
-      if (timed) return;
-      const { log, evidence: output, overflow } = outputLog.finish();
-      if (
-        exit === 127 ||
-        exit === 9009 ||
-        /is not recognized as an internal or external command/i.test(log)
-      ) {
+      try {
+        clearTimeout(timer);
+        if (timed) return;
+        const {
+          log,
+          evidence: output,
+          overflow,
+          truncated,
+        } = outputLog.finish();
+        if (
+          exit === 127 ||
+          exit === 9009 ||
+          (exit !== 0 &&
+            /is not recognized as an internal or external command/i.test(log))
+        ) {
+          resolveRun({
+            name,
+            category,
+            ...(opts?.packages ? { packages: opts.packages } : {}),
+            exit,
+            durationMs: Date.now() - start,
+            error: "INFRA: " + cmd + " unavailable " + distill(log),
+          });
+          return;
+        }
+
+        const test = category === "test";
+        const reportFormat = opts?.reportFormat ?? "auto";
+        let structured: ReturnType<typeof parseStructuredReport>;
+        let staleReport = false;
+
+        if (test && fullReportPath && preReport) {
+          contained(
+            opts?.repoRoot ?? process.cwd(),
+            baseCwd,
+            opts!.reportPath!,
+          );
+          const postReport = reportSignature(fullReportPath);
+          const fresh =
+            postReport.exists &&
+            (!preReport.exists ||
+              postReport.mtimeMs > preReport.mtimeMs ||
+              postReport.sha256 !== preReport.sha256);
+          if (!fresh) {
+            staleReport = true;
+          } else {
+            try {
+              const body = readFileSync(fullReportPath, "utf8");
+              structured = parseStructuredReport(reportFormat, body);
+            } catch {
+              staleReport = true;
+            }
+          }
+        } else if (test && reportFormat !== "text") {
+          // Parse structured TAP/JUnit once (never concatenate evidence + log or suites double-count).
+          const parsed =
+            parseStructuredReport(reportFormat, log) ??
+            parseStructuredReport(reportFormat, output);
+          if (parsed && reportFormat === "auto") {
+            const textMetrics = metrics(output);
+            if (
+              textMetrics &&
+              (textMetrics.suitesDetected > parsed.suitesDetected ||
+                (textMetrics.emptySuite && !parsed.emptySuite) ||
+                textMetrics.testsFailed > parsed.testsFailed)
+            ) {
+              // Defer to multi-suite text metrics (e.g. Node 20 TAP chained with another runner).
+              structured = undefined;
+            } else {
+              structured = parsed;
+            }
+          } else {
+            structured = parsed;
+          }
+        }
+
+        const partial =
+          truncated &&
+          !fullReportPath &&
+          (!!structured || reportFormat === "tap" || reportFormat === "junit");
+        const stats = test ? (structured ?? metrics(output)) : undefined;
+        let error = exit !== 0 ? distill(output || log) || "FAILED" : undefined;
+
+        if (partial && exit === 0) error = "PARTIAL_TEST_OUTPUT";
+        else if (staleReport) {
+          error = "STALE_REPORT_FILE";
+        } else if (
+          structured &&
+          exit !== 0 &&
+          structured.failedTestIds.length
+        ) {
+          error = ("Failed: " + structured.failedTestIds.join(", ")).slice(
+            0,
+            140,
+          );
+        } else if (test && stats?.emptySuite && !stats.testsFailed) {
+          error = "ZERO_TESTS";
+        } else if (test && exit === 0) {
+          if (partial || (overflow && !structured))
+            error = "PARTIAL_TEST_OUTPUT";
+          else if (stats?.testsFailed) error = "FAILED_TESTS";
+          else if (!stats)
+            error = zero(log) ? "ZERO_TESTS" : "UNVERIFIED_TEST_OUTPUT";
+          else if (stats.metricStatus === "partial")
+            error = "PARTIAL_TEST_OUTPUT";
+          else if (!stats.testsRan) error = "ZERO_TESTS";
+          else if (strict && (stats.testsSkipped || stats.expectedFailures))
+            error = "SKIPPED_OR_EXPECTED_FAILURES";
+          else if (!stats.testsPassed) error = "ZERO_TESTS";
+        }
+
+        const textFailures =
+          test && !structured && exit !== 0
+            ? (() => {
+                const fromOut = failureIds(output);
+                if (fromOut.failedTestIds.length || fromOut.errorTestIds.length)
+                  return fromOut;
+                return failureIds(log);
+              })()
+            : undefined;
+        const failInfo = test
+          ? structured
+            ? {
+                executedTestIds: structured.executedTestIds,
+                failedTestIds: structured.failedTestIds,
+                errorTestIds: structured.errorTestIds,
+                failedTestDetails: structured.failedTestDetails,
+                failureIdConfidence: structured.failureIdConfidence,
+              }
+            : (textFailures ?? {})
+          : {};
+
         resolveRun({
           name,
           category,
           ...(opts?.packages ? { packages: opts.packages } : {}),
-          exit,
           durationMs: Date.now() - start,
-          error: "INFRA: " + cmd + " unavailable " + distill(log),
-        });
-        return;
-      }
-
-      const test = category === "test";
-      const reportFormat = opts?.reportFormat ?? "auto";
-      let structured: ReturnType<typeof parseStructuredReport>;
-      let staleReport = false;
-
-      if (test && fullReportPath && preReport) {
-        const postReport = reportSignature(fullReportPath);
-        const fresh =
-          postReport.exists &&
-          (!preReport.exists ||
-            postReport.mtimeMs > preReport.mtimeMs ||
-            postReport.sha256 !== preReport.sha256);
-        if (!fresh) {
-          staleReport = true;
-        } else {
-          try {
-            const body = readFileSync(fullReportPath, "utf8");
-            structured = parseStructuredReport(reportFormat, body);
-          } catch {
-            staleReport = true;
-          }
-        }
-      } else if (test && reportFormat !== "text") {
-        // Parse structured TAP/JUnit once (never concatenate evidence + log or suites double-count).
-        const parsed =
-          parseStructuredReport(reportFormat, log) ??
-          parseStructuredReport(reportFormat, output);
-        if (parsed && reportFormat === "auto") {
-          const textMetrics = metrics(output);
-          if (
-            textMetrics &&
-            (textMetrics.suitesDetected > parsed.suitesDetected ||
-              (textMetrics.emptySuite && !parsed.emptySuite) ||
-              textMetrics.testsFailed > parsed.testsFailed)
-          ) {
-            // Defer to multi-suite text metrics (e.g. Node 20 TAP chained with another runner).
-            structured = undefined;
-          } else {
-            structured = parsed;
-          }
-        } else {
-          structured = parsed;
-        }
-      }
-
-      const stats = test ? (structured ?? metrics(output)) : undefined;
-      let error =
-        exit !== 0 ? distill(output || log) || "FAILED" : undefined;
-
-      if (staleReport) {
-        error = "STALE_REPORT_FILE";
-      } else if (structured && exit !== 0 && structured.failedTestIds.length) {
-        error = ("Failed: " + structured.failedTestIds.join(", ")).slice(0, 140);
-      } else if (test && stats?.emptySuite && !stats.testsFailed) {
-        error = "ZERO_TESTS";
-      } else if (test && exit === 0) {
-        if (overflow && !structured) error = "PARTIAL_TEST_OUTPUT";
-        else if (stats?.testsFailed) error = "FAILED_TESTS";
-        else if (!stats)
-          error = zero(log) ? "ZERO_TESTS" : "UNVERIFIED_TEST_OUTPUT";
-        else if (stats.metricStatus === "partial")
-          error = "PARTIAL_TEST_OUTPUT";
-        else if (!stats.testsRan) error = "ZERO_TESTS";
-        else if (strict && (stats.testsSkipped || stats.expectedFailures))
-          error = "SKIPPED_OR_EXPECTED_FAILURES";
-        else if (!stats.testsPassed) error = "ZERO_TESTS";
-      }
-
-      const textFailures =
-        test && !structured && exit !== 0
-          ? (() => {
-              const fromOut = failureIds(output);
-              if (fromOut.failedTestIds.length || fromOut.errorTestIds.length)
-                return fromOut;
-              return failureIds(log);
-            })()
-          : undefined;
-      const failInfo = test
-        ? structured
-          ? {
-              executedTestIds: structured.executedTestIds,
-              failedTestIds: structured.failedTestIds,
-              errorTestIds: structured.errorTestIds,
-              failedTestDetails: structured.failedTestDetails,
-              failureIdConfidence: structured.failureIdConfidence,
-            }
-          : (textFailures ?? {})
-        : {};
-
-      resolveRun({
-        name,
-        category,
-        ...(opts?.packages ? { packages: opts.packages } : {}),
-        durationMs: Date.now() - start,
-        exit,
-        error,
-        ...(stats
-          ? {
-              suitesDetected: stats.suitesDetected,
-              metricStatus:
-                overflow && !structured
-                  ? ("partial" as const)
-                  : stats.metricStatus,
-              testsRan: stats.testsRan,
-              testsPassed: stats.testsPassed,
-              testsFailed: stats.testsFailed,
-              testsSkipped: stats.testsSkipped,
-              expectedFailures: stats.expectedFailures,
-            }
-          : test
+          exit,
+          error,
+          ...(stats
             ? {
-                suitesDetected: 0,
-                metricStatus: overflow
-                  ? ("partial" as const)
-                  : ("unknown" as const),
+                suitesDetected: stats.suitesDetected,
+                metricStatus:
+                  partial || (overflow && !structured)
+                    ? ("partial" as const)
+                    : stats.metricStatus,
+                testsRan: stats.testsRan,
+                testsPassed: stats.testsPassed,
+                testsFailed: stats.testsFailed,
+                testsSkipped: stats.testsSkipped,
+                expectedFailures: stats.expectedFailures,
               }
-            : {}),
-        ...failInfo,
-      });
+            : test
+              ? {
+                  suitesDetected: 0,
+                  metricStatus:
+                    partial || overflow
+                      ? ("partial" as const)
+                      : ("unknown" as const),
+                }
+              : {}),
+          ...failInfo,
+        });
+      } catch (e) {
+        reject(e);
+      }
     });
   });
 }

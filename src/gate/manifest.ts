@@ -1,3 +1,4 @@
+import {contained} from "./path";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { CheatFinding, GateResult } from "../types";
 
@@ -10,6 +11,7 @@ export type TestManifest = {
 };
 
 export function loadManifest(path = DEFAULT_MANIFEST_PATH): TestManifest | undefined {
+  path=contained(process.cwd(),process.cwd(),path);
   if (!existsSync(path)) return undefined;
   const data = JSON.parse(readFileSync(path, "utf8"));
   if (
@@ -39,7 +41,7 @@ export function saveManifest(
     generatedAt: new Date().toISOString(),
     gates: map,
   };
-  writeFileSync(path, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+  writeFileSync(contained(process.cwd(),process.cwd(),path), JSON.stringify(manifest, null, 2) + "\n", "utf8");
   return manifest;
 }
 

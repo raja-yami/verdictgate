@@ -15,11 +15,11 @@ function decodeXmlEntities(s: string): string {
       if (ent === "apos") return "'";
       if (ent.startsWith("#x")) {
         const cp = parseInt(ent.slice(2), 16);
-        return Number.isFinite(cp) ? String.fromCodePoint(cp) : m;
+        return Number.isFinite(cp)&&cp>=0&&cp<=0x10ffff&&(cp<0xd800||cp>0xdfff) ? String.fromCodePoint(cp) : m;
       }
       if (ent.startsWith("#")) {
         const cp = parseInt(ent.slice(1), 10);
-        return Number.isFinite(cp) ? String.fromCodePoint(cp) : m;
+        return Number.isFinite(cp)&&cp>=0&&cp<=0x10ffff&&(cp<0xd800||cp>0xdfff) ? String.fromCodePoint(cp) : m;
       }
       return m;
     },

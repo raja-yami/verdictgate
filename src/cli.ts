@@ -116,6 +116,7 @@ async function main() {
     const settings = config(external);
     const gates = await execute(settings, false, false, [], process.cwd());
     const manifestPath = settings.manifest?.path ?? DEFAULT_MANIFEST_PATH;
+    if(gates.some(g=>g.error?.startsWith("INFRA:")))throw Error("Gate infrastructure failure");
     const saved = saveManifest(gates, manifestPath);
     process.stdout.write(
       redact(
@@ -185,7 +186,7 @@ async function main() {
   } = changes(template("agents-snippet.md"), range);
   if (
     dirtyConfig &&
-    !sets.some((rows) => rows.some((r) => r.file === ".verdictgate.json"))
+    !sets.some((rows) => rows.some((r) => /^\.verdictgate\.json$/i.test(r.file)))
   )
     sets.push([{ file: ".verdictgate.json", line: 1, text: "", added: true }]);
 
@@ -296,7 +297,7 @@ async function main() {
 
   const result = await snapshot(range.treeSha, async (submodules) => {
     const unsafe = sets.some((rows) =>
-      rows.some((r) => r.file === ".verdictgate.json"),
+      rows.some((r) => /^\.verdictgate\.json$/i.test(r.file)),
     );
     const external = options.get("--config");
     const configSource = external

@@ -1,4 +1,4 @@
-import { basename } from "node:path";
+import { win32,posix,basename } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import type { Category, Config, GateConfig, ReportFormat, Waiver } from "./types";
 import { registry, nonWaivableRules } from "./scanner/registry";
@@ -30,7 +30,8 @@ function isValidIsoDate(s: string): boolean {
 }
 
 export function isSafeRelativePath(p: string): boolean {
-  if (!p || p.startsWith("/") || /^[a-zA-Z]:/.test(p) || p.includes("\0"))
+  const norm=p.replaceAll("\\","/");
+  if (!p || norm.startsWith("/") || win32.isAbsolute(p)||posix.isAbsolute(p) || /^[a-zA-Z]:/.test(p) || p.includes("\0"))
     return false;
   const parts = p.replaceAll("\\", "/").split("/");
   return !parts.some((seg) => seg === "..");

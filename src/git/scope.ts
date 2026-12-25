@@ -85,13 +85,13 @@ export function checkoutState(
       "--",
       ...paths,
     );
-  const workingTreeClean = !status();
+  const raw=status(); const workingTreeClean=!raw;
   if (base && execute && !workingTreeClean)
     throw Error(
       "--base runs gates on this checkout. Clean working tree required for headSha. Use git stash -u, a clean checkout or --fast/--no-exec for static scan.",
     );
   return {
     workingTreeClean,
-    dirtyConfig: !external && !!status(".verdictgate.json"),
+    dirtyConfig: !external && raw.split("\0").some(s=>/^\.verdictgate\.json$/i.test(s.slice(3))||/^\.verdictgate\.json$/i.test(s)),
   };
 }

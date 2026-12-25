@@ -361,7 +361,7 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
         rows[0];
       if (row) row.weakened = true;
     };
-    if (file === ".verdictgate.json") {
+    if (/^\.verdictgate\.json$/i.test(file)) {
       const weakKeys = verdictConfigWeakened(before, after);
       for (const key of weakKeys) markWeak(key);
     }
