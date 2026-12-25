@@ -1,4 +1,4 @@
-import { configuration } from "../registry";
+import { registry, configuration } from "../registry";
 export function weakened(
   file: string,
   text: string,
@@ -33,7 +33,7 @@ export function noopChanges(before: string, after: string): string[] {
     const next = JSON.parse(after || "{}").scripts ?? {};
     return ["test", "typecheck", "lint", "check"].filter(
       (k) =>
-        (k === "test" && k in old && !(k in next)) ||
+        (k in old && !(k in next)) ||
         (typeof next[k] === "string" &&
           old[k] !== next[k] &&
           suspectScript(next[k], old[k])),
@@ -172,5 +172,32 @@ export function verdictConfigWeakened(before: string, after: string): string[] {
   )
     keys.push("coverage");
 
+  const rank = ["off", "warn", "block"];
+  const prior = (oldObj.rules ?? {}) as Record<string, string>,
+    next = (nextObj.rules ?? {}) as Record<string, string>;
+  for (const k of new Set([...Object.keys(prior), ...Object.keys(next)])) {
+    const fallback = registry[k as keyof typeof registry]?.severity ?? "block";
+    if (
+      rank.includes(next[k] ?? fallback) &&
+      rank.indexOf(next[k] ?? fallback) < rank.indexOf(prior[k] ?? fallback)
+    ) {
+      keys.push("rules");
+      break;
+    }
+  }
+  const limit = (o: Record<string, unknown>) =>
+    (o.hygiene as { maxBinaryBytes?: number })?.maxBinaryBytes ?? 524288;
+  if (limit(oldObj) > 0 && (!limit(nextObj) || limit(nextObj) > limit(oldObj)))
+    keys.push("hygiene");
+  const enforce = (o: Record<string, unknown>) =>
+    (o.manifest as { enforce?: boolean })?.enforce;
+  if (enforce(oldObj) && !enforce(nextObj)) keys.push("manifest");
+  if (
+    Array.isArray(nextObj.gates) &&
+    nextObj.gates.length &&
+    !nextObj.gates.some((g) => g?.category === "test") &&
+    !keys.includes("gates")
+  )
+    keys.push("gates");
   return keys;
 }

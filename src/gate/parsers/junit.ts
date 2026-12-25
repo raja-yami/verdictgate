@@ -15,11 +15,21 @@ function decodeXmlEntities(s: string): string {
       if (ent === "apos") return "'";
       if (ent.startsWith("#x")) {
         const cp = parseInt(ent.slice(2), 16);
-        return Number.isFinite(cp)&&cp>=0&&cp<=0x10ffff&&(cp<0xd800||cp>0xdfff) ? String.fromCodePoint(cp) : m;
+        return Number.isFinite(cp) &&
+          cp >= 0 &&
+          cp <= 0x10ffff &&
+          (cp < 0xd800 || cp > 0xdfff)
+          ? String.fromCodePoint(cp)
+          : m;
       }
       if (ent.startsWith("#")) {
         const cp = parseInt(ent.slice(1), 10);
-        return Number.isFinite(cp)&&cp>=0&&cp<=0x10ffff&&(cp<0xd800||cp>0xdfff) ? String.fromCodePoint(cp) : m;
+        return Number.isFinite(cp) &&
+          cp >= 0 &&
+          cp <= 0x10ffff &&
+          (cp < 0xd800 || cp > 0xdfff)
+          ? String.fromCodePoint(cp)
+          : m;
       }
       return m;
     },
@@ -55,7 +65,8 @@ export function looksLikeJunit(text: string): boolean {
 }
 
 export function parseJunit(xml: string): ParsedTestReport | undefined {
-  if (!xml || xml.length > MAX_XML_BYTES || !looksLikeJunit(xml)) return undefined;
+  if (!xml || xml.length > MAX_XML_BYTES || !looksLikeJunit(xml))
+    return undefined;
 
   let i = 0;
   const len = xml.length;
@@ -103,7 +114,13 @@ export function parseJunit(xml: string): ParsedTestReport | undefined {
     // Avoid double-counting identical repeated testcase entries inside the same suite
     const testId = count > 1 ? `${baseName}#${count}` : baseName;
     executedTestIds.push(
-      c.file ? `${c.file}::${testId}` : c.classname ? `${c.classname}::${testId}` : testId,
+      redact(
+        c.file
+          ? `${c.file}::${testId}`
+          : c.classname
+            ? `${c.classname}::${testId}`
+            : testId,
+      ),
     );
     testsRan++;
     if (c.status === "skip") testsSkipped++;
@@ -156,7 +173,9 @@ export function parseJunit(xml: string): ParsedTestReport | undefined {
       .slice(isClose ? 1 : 0, isSelfClose ? -1 : undefined)
       .trim();
     const spaceIdx = inner.search(/\s/);
-    const tagName = (spaceIdx < 0 ? inner : inner.slice(0, spaceIdx)).toLowerCase();
+    const tagName = (
+      spaceIdx < 0 ? inner : inner.slice(0, spaceIdx)
+    ).toLowerCase();
     const attrStr = spaceIdx < 0 ? "" : inner.slice(spaceIdx + 1);
 
     if (isClose) {
@@ -218,7 +237,7 @@ export function parseJunit(xml: string): ParsedTestReport | undefined {
       currentCase = {
         name: attrs.name ?? "unnamed",
         classname: attrs.classname,
-        file: attrs.file ? attrs.file.replaceAll("\\", "/") : undefined,
+        file: attrs.file ? redact(attrs.file).replaceAll("\\", "/") : undefined,
         line: attrs.line ? Number(attrs.line) : undefined,
         status: "pass",
       };

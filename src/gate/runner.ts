@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { contained } from "./path";
+import { redact } from "../reporter/redact";
 import { capture } from "./log";
 import { failureIds, distill } from "../reporter/distiller";
 import { metrics, zero } from "./zero-test-guard";
@@ -211,10 +212,9 @@ export function run(
           exit !== 0 &&
           structured.failedTestIds.length
         ) {
-          error = ("Failed: " + structured.failedTestIds.join(", ")).slice(
-            0,
-            140,
-          );
+          error = redact(
+            "Failed: " + structured.failedTestIds.join(", "),
+          ).slice(0, 140);
         } else if (test && stats?.emptySuite && !stats.testsFailed) {
           error = "ZERO_TESTS";
         } else if (test && exit === 0) {

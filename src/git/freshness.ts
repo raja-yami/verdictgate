@@ -9,14 +9,21 @@ const CACHE_SEGMENTS = new Set([
   ".mypy_cache",
   ".ruff_cache",
   ".tox",
-  "coverage",
+
   ".nyc_output",
   ".vitest",
 ]);
 
-function isIgnoredForFreshness(relPath: string, ignoredExact: Set<string>): boolean {
+function isIgnoredForFreshness(
+  relPath: string,
+  ignoredExact: Set<string>,
+): boolean {
   const norm = normalizePath(relPath);
-  if (ignoredExact.has(norm)) return true;
+  if (
+    /^coverage\/|(?:^|\/)\.eslintcache$|\.tsbuildinfo$/i.test(norm) ||
+    ignoredExact.has(norm)
+  )
+    return true;
   if (/\.(?:pyc|pyo)$/i.test(norm)) return true;
   if (norm === ".coverage" || norm.endsWith("/.coverage")) return true;
   const parts = norm.split("/");

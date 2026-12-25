@@ -18,6 +18,14 @@ export function receipt(
   extraWarnings = 0,
   error = false,
 ): Receipt {
+  rawFindings = [
+    ...new Map(
+      rawFindings.map((f) => [
+        [f.rule, f.file, f.line, f.severity, f.message ?? ""].join("\0"),
+        f,
+      ]),
+    ).values(),
+  ];
   const gatesFailed = gates.filter(failed).length;
   const waivedCount = rawFindings.filter((f) => f.severity === "waived").length;
   const findings = rawFindings.map((f) => {

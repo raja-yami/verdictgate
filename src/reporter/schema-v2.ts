@@ -105,7 +105,7 @@ export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
       testsSkipped,
     },
     coverage: {
-      evaluated: ["scanner", ...gateCategories],
+      evaluated: opts.diffSha256 ? ["scanner", ...gateCategories] : [],
       notEvaluated,
       skipped: opts.skipped,
       submodulesDetected: opts.submodulesDetected ?? [],

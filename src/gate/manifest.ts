@@ -1,4 +1,5 @@
-import {contained} from "./path";
+import { redact } from "../reporter/redact";
+import { contained } from "./path";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { CheatFinding, GateResult } from "../types";
 
@@ -10,8 +11,10 @@ export type TestManifest = {
   gates: Record<string, string[]>;
 };
 
-export function loadManifest(path = DEFAULT_MANIFEST_PATH): TestManifest | undefined {
-  path=contained(process.cwd(),process.cwd(),path);
+export function loadManifest(
+  path = DEFAULT_MANIFEST_PATH,
+): TestManifest | undefined {
+  path = contained(process.cwd(), process.cwd(), path);
   if (!existsSync(path)) return undefined;
   const data = JSON.parse(readFileSync(path, "utf8"));
   if (
@@ -33,7 +36,7 @@ export function saveManifest(
   const map: Record<string, string[]> = {};
   for (const g of gates) {
     if (g.category !== "test") continue;
-    const ids = [...new Set(g.executedTestIds ?? [])].sort();
+    const ids = [...new Set((g.executedTestIds ?? []).map(redact))].sort();
     map[g.name] = ids;
   }
   const manifest: TestManifest = {
@@ -41,7 +44,11 @@ export function saveManifest(
     generatedAt: new Date().toISOString(),
     gates: map,
   };
-  writeFileSync(contained(process.cwd(),process.cwd(),path), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+  writeFileSync(
+    contained(process.cwd(), process.cwd(), path),
+    JSON.stringify(manifest, null, 2) + "\n",
+    "utf8",
+  );
   return manifest;
 }
 
@@ -55,7 +62,8 @@ export function checkManifest(
   for (const [gateName, expectedIds] of Object.entries(manifest.gates)) {
     if (!expectedIds.length) continue;
     const gate = byName.get(gateName);
-    if (!gate || !gate.executedTestIds || !gate.executedTestIds.length) continue;
+    if (!gate || !gate.executedTestIds || !gate.executedTestIds.length)
+      continue;
     const ran = new Set(gate.executedTestIds);
     const missing = expectedIds.filter((id) => !ran.has(id));
     if (missing.length > 0) {

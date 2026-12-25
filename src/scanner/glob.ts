@@ -25,11 +25,18 @@ export function matchGlob(pattern: string, input: string): boolean {
     // Handle "**" segment (matches zero or more path segments including "/")
     if (ch === "*" && p[i + 1] === "*") {
       let nextI = i + 2;
-      if (p[nextI] === "/") nextI++;
+      const slash = p[nextI] === "/";
+      if (slash) nextI++;
+      const reach = new Uint8Array(n + 1);
       const next = new Uint8Array(n + 1);
       // Matches empty or extends previous matches across any char
       for (let j = 0; j <= n; j++) {
-        next[j] = dp[j] || (j > 0 ? next[j - 1] : 0);
+        reach[j] = dp[j] || (j ? reach[j - 1] : 0);
+        next[j] = slash
+          ? dp[j] || (j && s[j - 1] === "/" && reach[j - 1])
+            ? 1
+            : 0
+          : reach[j];
       }
       dp = next;
       i = nextI;

@@ -60,7 +60,9 @@ function report(
   process.exitCode = exit;
 
   if (flags.has("--json") && schemaVersion === 2 && v2Opts) {
-    process.stdout.write(JSON.stringify(buildSchemaV2(enriched, v2Opts)) + "\n");
+    process.stdout.write(
+      JSON.stringify(buildSchemaV2(enriched, v2Opts)) + "\n",
+    );
     return;
   }
   const output = flags.has("--json")
@@ -116,7 +118,8 @@ async function main() {
     const settings = config(external);
     const gates = await execute(settings, false, false, [], process.cwd());
     const manifestPath = settings.manifest?.path ?? DEFAULT_MANIFEST_PATH;
-    if(gates.some(g=>g.error?.startsWith("INFRA:")))throw Error("Gate infrastructure failure");
+    if (gates.some((g) => g.error?.startsWith("INFRA:")))
+      throw Error("Gate infrastructure failure");
     const saved = saveManifest(gates, manifestPath);
     process.stdout.write(
       redact(
@@ -186,7 +189,9 @@ async function main() {
   } = changes(template("agents-snippet.md"), range);
   if (
     dirtyConfig &&
-    !sets.some((rows) => rows.some((r) => /^\.verdictgate\.json$/i.test(r.file)))
+    !sets.some((rows) =>
+      rows.some((r) => /^\.verdictgate\.json$/i.test(r.file)),
+    )
   )
     sets.push([{ file: ".verdictgate.json", line: 1, text: "", added: true }]);
 
@@ -229,9 +234,9 @@ async function main() {
         changedPackages: v2Opts.packageCoverage?.changedPackages ?? [],
         verifiedPackages: v2Opts.packageCoverage?.verifiedPackages ?? [],
         unverifiedPackages: v2Opts.packageCoverage?.unverifiedPackages ?? [],
-        missingRequiredGates: v2Opts.packageCoverage?.missingRequiredGates ?? [],
-        complete:
-          v2Opts.packageCoverage?.complete ?? notEvaluated.length === 0,
+        missingRequiredGates:
+          v2Opts.packageCoverage?.missingRequiredGates ?? [],
+        complete: v2Opts.packageCoverage?.complete ?? notEvaluated.length === 0,
         semanticCorrectness: "not_evaluated",
       },
       gates: data.gates.map((g) => ({
@@ -391,7 +396,8 @@ async function main() {
       shouldRunGates && !range.treeSha
         ? captureFingerprint(ignoredReportPaths)
         : "";
-    const evidenceFresh = !shouldRunGates || !!range.treeSha || beforeFp === afterFp;
+    const evidenceFresh =
+      !shouldRunGates || !!range.treeSha || beforeFp === afterFp;
     if (!evidenceFresh) {
       findings.push({
         file: ".",
@@ -517,5 +523,29 @@ main().catch((e) => {
       head = undefined; // no repository or unborn branch
     }
   }
-  report(receipt(mode, [], [], false, String(e.message), 0, true));
+  const strict = flags.has("--strict");
+  report(
+    receipt(mode, [], [], strict, String(e.message), 0, true),
+    "working-tree",
+    undefined,
+    {
+      version: __VERSION__,
+      scope: flags.has("--staged")
+        ? "staged"
+        : baseRequested
+          ? "base"
+          : "worktree",
+      head: head ?? "",
+      strict,
+      evidenceFresh: false,
+      diffSha256: "",
+      workingTreeClean: false,
+      executionSource: "not_evaluated",
+      configSource: "not_evaluated",
+      baseSha: null,
+      treeSha: null,
+      headSha: null,
+      skipped: [],
+    },
+  );
 });
