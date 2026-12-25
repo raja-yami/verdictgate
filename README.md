@@ -17,7 +17,7 @@ npx verdictgate init --all --hook
 npx verdictgate check
 ```
 
-Hook memakai CLI dari PATH atau menggunakan npx secara offline dari instalasi lokal atau cache npm. Untuk instalasi permanen, gunakan `npm install -D verdictgate@0.3.0`.
+Hook memakai CLI dari PATH atau menggunakan npx secara offline dari instalasi lokal atau cache npm. Untuk instalasi permanen, gunakan `npm install -D verdictgate@0.3.1`.
 
 ## Instalasi dari sumber
 
@@ -135,7 +135,7 @@ Gunakan `packages: ["*"]` pada gate root apabila orkestrator workspace memang me
 - `gates[].reportFormat` mendukung `"auto" | "junit" | "tap" | "text"`. Jika `reportPath` diisi, VerdictGate memverifikasi file laporan baru dibuat/diubah selama run berjalan (`STALE_REPORT_FILE` bila basi).
 - `waivers[]` menolak wildcard `"*"`, aturan non-waivable (`VERDICTGATE_TAMPERED`, `CONFIG_WEAKENED`, `STALE_EVIDENCE`), alasan kosong, dan tanggal tidak valid. Waiver kedaluwarsa tidak diterapkan dan menerbitkan `WAIVER_EXPIRED`. Penambahan/perubahan `waivers`, `allowlist`, `allowedLintDisables`, `gates`, `requiredGates`, atau `coverage` di dalam diff tetap memicu `VERDICTGATE_TAMPERED` / `CONFIG_WEAKENED`.
 - `allowlist` v1 tetap didukung (legacy).
-- `verdictgate manifest update` menghasilkan `.verdictgate-manifest.json` dari output parser terstruktur; `MISSING_BASELINE_TESTS` memperingatkan (atau memblokir pada `manifest.enforce: true` / `--strict`) bila test ID baseline hilang.
+- `verdictgate manifest update` menyimpan ID dari laporan terstruktur ke `.verdictgate-manifest.json`. Jika tidak ada gate tes, ada gate tes yang gagal, atau satu gate tes tidak melaporkan ID, perintah keluar dengan kode 2 dan mempertahankan manifest lama. Saat pemeriksaan, gate yang hilang atau tanpa ID membuat semua ID acuannya dilaporkan sebagai `MISSING_BASELINE_TESTS`. Gunakan `manifest.enforce: true` atau `--strict` untuk memblokirnya.
 
 ## Aturan
 
@@ -148,6 +148,7 @@ Mendukung JS/TS/JSX/TSX/MJS/CJS, Google Apps Script (`.gs`), dan Python (`.py`, 
 | ASSERTION_WEAKENED | Peringatan | Perbandingan nilai diganti cek dangkal (mendukung multiline & lintas hunk) |
 | TEST_SKIPPED | Blokir | Tes dilewati atau diisolasi (`test.skip`, `test.only`, dll.) |
 | ASSERTION_REMOVED | Blokir | Assertion atau kasus tes dihapus (perubahan import saja & `test.only` dikecualikan) |
+| CONDITIONAL_ASSERTION | Peringatan | Assertion bergantung pada variabel lingkungan JS atau Python. Mode `--strict` memblokirnya. |
 | EMPTY_TEST_BODY | Peringatan | Deklarasi tes baru berbadan kosong (`() => {}`, `pass`, `...`) |
 | EMPTY_CATCH | Blokir | `catch`/`except` menelan error |
 | TYPE_SUPPRESSION | Blokir | `@ts-ignore`, `@ts-nocheck`, `as any`, `type: ignore`, `pyright: ignore`, `noqa`, atau `eslint-disable` tanpa rule spesifik / rule type-safety |
@@ -166,7 +167,7 @@ Mendukung JS/TS/JSX/TSX/MJS/CJS, Google Apps Script (`.gs`), dan Python (`.py`, 
 
 ## Batas yang tersisa
 
-Parser struktural VerdictGate adalah lexer/extractor ringan zero-dependency, bukan AST penuh berbasis compiler (`typescript`/`babel`/Python `ast`). Indireksi helper dinamis, metaprogramming, sintaks eksperimental yang gagal diparse (jatuh ke `parseConfidence: "heuristic"`), serta runner khusus tanpa output JUnit/TAP tetap memerlukan tinjauan. VerdictGate bukan pemeriksa kebenaran semantik atau kualitas visual UI. Lihat [catatan rilis 0.3.0](docs/release-v0.3.0.md).
+Parser struktural VerdictGate adalah lexer/extractor ringan zero-dependency, bukan AST penuh berbasis compiler (`typescript`/`babel`/Python `ast`). Indireksi helper dinamis, metaprogramming, sintaks eksperimental yang gagal diparse (jatuh ke `parseConfidence: "heuristic"`), serta runner khusus tanpa output JUnit/TAP tetap memerlukan tinjauan. VerdictGate bukan pemeriksa kebenaran semantik atau kualitas visual UI. Lihat [catatan rilis 0.3.1](docs/release-v0.3.1.md).
 
 ## Integrasi agen
 
