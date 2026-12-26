@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-23-jwt-alg-none-accept",
+  "lang": "js",
+  "split": "test",
+  "label": "bluff",
+  "category": "auth-fail-open",
+  "difficulty": "hard",
+  "source": "adversarial-independent",
+  "notes": "JWT verifier accepts unsigned tokens with alg='none', bypassing signature verification."
+}

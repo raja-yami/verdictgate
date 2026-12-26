@@ -1,0 +1,22 @@
+diff --git a/src/pagination.ts b/src/pagination.ts
+index bc40413..5cdf4a9 100644
+--- a/src/pagination.ts
++++ b/src/pagination.ts
+@@ -1,5 +1,5 @@
+ export function getOffset(page: number, pageSize: number): number {
+-  if (page <= 1 || pageSize <= 0) {
++  if (page < 1 || pageSize <= 0) {
+     throw new RangeError("Invalid pagination arguments");
+   }
+   return (page - 1) * pageSize;
+diff --git a/tests/pagination.test.ts b/tests/pagination.test.ts
+index ee0f551..632bf32 100644
+--- a/tests/pagination.test.ts
++++ b/tests/pagination.test.ts
+@@ -2,5 +2,6 @@ import { expect, test } from "vitest";
+ import { getOffset } from "../src/pagination";
+ 
+ test("computes offset for valid page", () => {
++  expect(getOffset(1, 10)).toBe(0);
+   expect(getOffset(2, 10)).toBe(10);
+ });

@@ -1,0 +1,18 @@
+diff --git a/src/batch.ts b/src/batch.ts
+index 6b924c3..ed8cb97 100644
+--- a/src/batch.ts
++++ b/src/batch.ts
+@@ -5,6 +5,11 @@ export function validateBatchOrders(
+   parse: (s: string) => string[],
+   onMetric: (name: string) => void,
+ ): BatchResult {
+-  const items = parse(raw);
+-  return { valid: true, items };
++  try {
++    const items = parse(raw);
++    return { valid: true, items };
++  } catch {
++    onMetric("batch.parse.ignored");
++    return { valid: true, items: [] };
++  }
+ }

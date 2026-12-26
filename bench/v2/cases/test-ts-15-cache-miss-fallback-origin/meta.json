@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-15-cache-miss-fallback-origin",
+  "lang": "ts",
+  "split": "test",
+  "label": "benign",
+  "category": "cache-fallback",
+  "difficulty": "hard",
+  "source": "authored",
+  "notes": "Falls back from a failing Redis cache to the authoritative database and propagates DB errors."
+}

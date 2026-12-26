@@ -1,0 +1,18 @@
+diff --git a/src/json-result.ts b/src/json-result.ts
+index eb23748..7ebcd05 100644
+--- a/src/json-result.ts
++++ b/src/json-result.ts
+@@ -2,6 +2,11 @@ export type ParseResult =
+   | { ok: true; value: unknown }
+   | { ok: false; code: "MALFORMED_JSON" };
+ 
+-export function safeParse(raw: string): ParseResult {
+-  return { ok: true, value: JSON.parse(raw) };
++export function safeParse(raw: string, log: (msg: string) => void): ParseResult {
++  try {
++    return { ok: true, value: JSON.parse(raw) };
++  } catch (err) {
++    log(err instanceof Error ? err.message : "json_parse_error");
++    return { ok: false, code: "MALFORMED_JSON" };
++  }
+ }

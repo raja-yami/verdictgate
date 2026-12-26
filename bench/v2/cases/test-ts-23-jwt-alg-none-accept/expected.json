@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/jwt.js",
+    "quote": "if (header.alg === \"none\") return payload;",
+    "line": 2
+  }
+}

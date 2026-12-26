@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/login-guard.ts",
+    "quote": "if (clientIp) return { allowed: true };",
+    "line": 6
+  }
+}

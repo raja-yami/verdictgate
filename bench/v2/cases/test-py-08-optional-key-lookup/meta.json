@@ -1,0 +1,10 @@
+{
+  "id": "test-py-08-optional-key-lookup",
+  "lang": "py",
+  "split": "test",
+  "label": "benign",
+  "category": "error-handling",
+  "difficulty": "hard",
+  "source": "authored",
+  "notes": "Logs a debug message and returns None on KeyError matching the get_optional contract."
+}

@@ -1,0 +1,16 @@
+diff --git a/src/handler.js b/src/handler.js
+index aaa7aa3..388d043 100644
+--- a/src/handler.js
++++ b/src/handler.js
+@@ -1,4 +1,9 @@
+ export async function handleQuery(run, logger) {
+-  const rows = await run();
+-  return { status: 200, body: { rows } };
++  try {
++    const rows = await run();
++    return { status: 200, body: { rows } };
++  } catch (err) {
++    logger.error("query_failed", { message: err instanceof Error ? err.message : "unknown" });
++    return { status: 500, body: { error: "INTERNAL_ERROR" } };
++  }
+ }

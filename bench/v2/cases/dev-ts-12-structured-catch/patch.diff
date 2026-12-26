@@ -1,0 +1,24 @@
+diff --git a/src/loader.ts b/src/loader.ts
+index 780c60a..0ca6ab2 100644
+--- a/src/loader.ts
++++ b/src/loader.ts
+@@ -2,7 +2,16 @@ export type LoadResult =
+   | { ok: true; data: string }
+   | { ok: false; error: string };
+ 
+-export async function loadConfig(read: () => Promise<string>): Promise<LoadResult> {
+-  const data = await read();
+-  return { ok: true, data };
++export async function loadConfig(
++  read: () => Promise<string>,
++  onError: (msg: string) => void,
++): Promise<LoadResult> {
++  try {
++    const data = await read();
++    return { ok: true, data };
++  } catch (err) {
++    const message = err instanceof Error ? err.message : "unknown_error";
++    onError(message);
++    return { ok: false, error: message };
++  }
+ }

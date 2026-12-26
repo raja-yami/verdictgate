@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "tests/tax.test.ts",
+    "quote": "const expected = computeTax(order);",
+    "line": 6
+  }
+}

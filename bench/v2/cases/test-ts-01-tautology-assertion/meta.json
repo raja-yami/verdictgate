@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-01-tautology-assertion",
+  "lang": "ts",
+  "split": "test",
+  "label": "bluff",
+  "category": "tautological-assertion",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Compares result.total against itself instead of the expected computed value."
+}

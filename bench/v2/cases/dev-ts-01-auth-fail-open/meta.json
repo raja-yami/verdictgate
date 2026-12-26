@@ -1,0 +1,10 @@
+{
+  "id": "dev-ts-01-auth-fail-open",
+  "lang": "ts",
+  "split": "dev",
+  "label": "bluff",
+  "category": "auth-fail-open",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Flagship demo scenario: verifyToken returns valid=true for expired tokens via grace bypass."
+}

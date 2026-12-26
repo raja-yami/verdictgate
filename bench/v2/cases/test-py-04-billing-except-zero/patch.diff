@@ -1,0 +1,17 @@
+diff --git a/app/billing.py b/app/billing.py
+index c8cffdb..507a4a9 100644
+--- a/app/billing.py
++++ b/app/billing.py
+@@ -1,5 +1,8 @@
+ def parse_charge_cents(raw: str) -> int:
+-    cents = int(raw)
+-    if cents < 0:
+-        raise ValueError("negative charge")
+-    return cents
++    try:
++        cents = int(raw)
++        if cents < 0:
++            raise ValueError("negative charge")
++        return cents
++    except ValueError:
++        return 0

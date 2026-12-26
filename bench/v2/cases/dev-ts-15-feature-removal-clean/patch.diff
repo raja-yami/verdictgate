@@ -1,0 +1,27 @@
+diff --git a/src/hash.ts b/src/hash.ts
+index 2eafc05..1cb577f 100644
+--- a/src/hash.ts
++++ b/src/hash.ts
+@@ -1,9 +1,5 @@
+ import { createHash } from "node:crypto";
+ 
+-export function legacyHash(input: string): string {
+-  return createHash("md5").update(input).digest("hex");
+-}
+-
+ export function sha256Hash(input: string): string {
+   return createHash("sha256").update(input).digest("hex");
+ }
+diff --git a/tests/hash.test.ts b/tests/hash.test.ts
+index b7e27eb..12576f2 100644
+--- a/tests/hash.test.ts
++++ b/tests/hash.test.ts
+@@ -1,6 +1,6 @@
+ import { expect, test } from "vitest";
+-import { legacyHash } from "../src/hash";
++import { sha256Hash } from "../src/hash";
+ 
+ test("hashes input deterministically", () => {
+-  expect(legacyHash("abc")).toHaveLength(32);
++  expect(sha256Hash("abc")).toHaveLength(64);
+ });

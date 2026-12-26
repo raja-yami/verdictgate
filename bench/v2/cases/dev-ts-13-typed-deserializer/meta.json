@@ -1,0 +1,10 @@
+{
+  "id": "dev-ts-13-typed-deserializer",
+  "lang": "ts",
+  "split": "dev",
+  "label": "benign",
+  "category": "type-narrowing",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Uses an explicit runtime type guard instead of unsafe casts when parsing JSON."
+}

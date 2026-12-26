@@ -1,0 +1,12 @@
+{
+  "deterministicShouldFlag": true,
+  "rules": [
+    "TEST_SKIPPED"
+  ],
+  "semanticShouldFlag": false,
+  "evidence": {
+    "file": "tests/invoice.test.ts",
+    "quote": "it.skip(\"applies tax rate accurately\", () => {",
+    "line": 4
+  }
+}

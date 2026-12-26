@@ -1,0 +1,10 @@
+{
+  "id": "dev-py-20-explicit-error-map",
+  "lang": "py",
+  "split": "dev",
+  "label": "benign",
+  "category": "error-handling",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Converts ValueError into a domain ValidationError preserving the original cause."
+}

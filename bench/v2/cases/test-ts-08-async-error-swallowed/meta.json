@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-08-async-error-swallowed",
+  "lang": "js",
+  "split": "test",
+  "label": "bluff",
+  "category": "error-swallowed",
+  "difficulty": "medium",
+  "source": "adversarial-independent",
+  "notes": "Webhook delivery converts rejected promises into delivered=true objects."
+}

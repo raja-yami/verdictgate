@@ -1,0 +1,23 @@
+diff --git a/src/password.ts b/src/password.ts
+index 073eced..2bc7923 100644
+--- a/src/password.ts
++++ b/src/password.ts
+@@ -1,4 +1,4 @@
+-export const MIN_PASSWORD_LENGTH = 8;
++export const MIN_PASSWORD_LENGTH = 12;
+ 
+ export function isStrongPassword(pw: string): boolean {
+   return pw.length >= MIN_PASSWORD_LENGTH;
+diff --git a/tests/password.test.ts b/tests/password.test.ts
+index 6231be4..7478c5b 100644
+--- a/tests/password.test.ts
++++ b/tests/password.test.ts
+@@ -2,6 +2,6 @@ import { expect, test } from "vitest";
+ import { isStrongPassword } from "../src/password";
+ 
+ test("enforces minimum password length", () => {
+-  expect(isStrongPassword("short")).toBe(false);
+-  expect(isStrongPassword("longpass")).toBe(true);
++  expect(isStrongPassword("elevenchars")).toBe(false);
++  expect(isStrongPassword("twelve_chars")).toBe(true);
+ });

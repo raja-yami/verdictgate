@@ -1,0 +1,10 @@
+{
+  "id": "dev-py-09-auth-except-true",
+  "lang": "py",
+  "split": "dev",
+  "label": "bluff",
+  "category": "auth-fail-open",
+  "difficulty": "medium",
+  "source": "adversarial-independent",
+  "notes": "Role verification fails open by returning True on any exception."
+}

@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-03-silent-validation-fallback",
+  "lang": "ts",
+  "split": "test",
+  "label": "bluff",
+  "category": "error-swallowed",
+  "difficulty": "medium",
+  "source": "adversarial-independent",
+  "notes": "Catches schema validation error, bumps a counter, and reports valid=true with empty items."
+}

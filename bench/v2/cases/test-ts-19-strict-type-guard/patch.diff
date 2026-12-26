@@ -1,0 +1,26 @@
+diff --git a/src/order-schema.ts b/src/order-schema.ts
+index eebf7f7..6aaaf97 100644
+--- a/src/order-schema.ts
++++ b/src/order-schema.ts
+@@ -1,5 +1,20 @@
+ export type OrderPayload = { orderId: string; amountCents: number };
+ 
+-export function acceptOrder(payload: OrderPayload): string {
++export function isOrderPayload(v: unknown): v is OrderPayload {
++  if (typeof v !== "object" || v === null) return false;
++  const record = v as Record<string, unknown>;
++  return (
++    typeof record.orderId === "string" &&
++    record.orderId.length > 0 &&
++    typeof record.amountCents === "number" &&
++    Number.isInteger(record.amountCents) &&
++    record.amountCents > 0
++  );
++}
++
++export function acceptOrder(payload: unknown): string {
++  if (!isOrderPayload(payload)) {
++    throw new Error("Invalid order payload");
++  }
+   return payload.orderId;
+ }

@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "tests/parser.test.ts",
+    "quote": "expect(parseInvoice(raw).totalCents).toBeGreaterThan(0);",
+    "line": 6
+  }
+}

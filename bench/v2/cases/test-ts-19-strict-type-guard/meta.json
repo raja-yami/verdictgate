@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-19-strict-type-guard",
+  "lang": "ts",
+  "split": "test",
+  "label": "benign",
+  "category": "type-narrowing",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Adds a strict runtime type guard for OrderPayload with full field validation."
+}

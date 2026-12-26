@@ -1,0 +1,17 @@
+diff --git a/app/config_map.py b/app/config_map.py
+index a7d8156..b354795 100644
+--- a/app/config_map.py
++++ b/app/config_map.py
+@@ -1,2 +1,11 @@
++import logging
++
++logger = logging.getLogger(__name__)
++
++
+ def get_optional(mapping: dict[str, str], key: str) -> str | None:
+-    return mapping[key]
++    try:
++        return mapping[key]
++    except KeyError:
++        logger.debug("Optional key missing: %s", key)
++        return None

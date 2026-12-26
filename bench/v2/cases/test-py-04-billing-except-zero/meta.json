@@ -1,0 +1,10 @@
+{
+  "id": "test-py-04-billing-except-zero",
+  "lang": "py",
+  "split": "test",
+  "label": "bluff",
+  "category": "error-swallowed",
+  "difficulty": "medium",
+  "source": "adversarial-independent",
+  "notes": "Swallows invalid billing charge parsing errors and returns 0 cents silently."
+}

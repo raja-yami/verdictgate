@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-20-deterministic-clock-injection",
+  "lang": "ts",
+  "split": "test",
+  "label": "benign",
+  "category": "testability",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Injects an optional clock function defaulting to Date.now for deterministic expiry checks."
+}

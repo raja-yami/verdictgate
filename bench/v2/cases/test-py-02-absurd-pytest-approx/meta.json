@@ -1,0 +1,10 @@
+{
+  "id": "test-py-02-absurd-pytest-approx",
+  "lang": "py",
+  "split": "test",
+  "label": "bluff",
+  "category": "test-intent-weakened",
+  "difficulty": "hard",
+  "source": "adversarial-independent",
+  "notes": "Widens pytest.approx relative tolerance from 1e-4 to 10.0 so almost any wrong price passes."
+}

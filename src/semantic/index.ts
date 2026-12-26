@@ -18,6 +18,11 @@ import { validateProposals } from "./validate";
 
 export const PROMPT_VERSION = "sem-v1";
 
+export { buildEgressPayload, EGRESS_FORMAT } from "./redact-egress";
+export { validateProposals } from "./validate";
+export { applySemantic, assertRatchet, runRatchet } from "./ratchet";
+export { SEMANTIC_RULES } from "./types";
+
 export type SemanticRunInput = {
   readonly base: Receipt;
   readonly sets: readonly (readonly Line[])[];

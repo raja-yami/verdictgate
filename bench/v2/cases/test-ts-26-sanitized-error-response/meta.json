@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-26-sanitized-error-response",
+  "lang": "js",
+  "split": "test",
+  "label": "benign",
+  "category": "error-handling",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Logs internal database error and returns HTTP 500 with an opaque error code."
+}

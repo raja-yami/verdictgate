@@ -1,0 +1,16 @@
+diff --git a/tests/test_refund.py b/tests/test_refund.py
+index 889ced4..d6ae6e6 100644
+--- a/tests/test_refund.py
++++ b/tests/test_refund.py
+@@ -1,5 +1,11 @@
++import pytest
+ from app.refund import validate_refund
+ 
+ 
+ def test_accepts_positive_refund():
+     assert validate_refund(50) == 50
++
++
++def test_rejects_negative_refund():
++    with pytest.raises(ValueError, match="negative amount"):
++        validate_refund(-1)

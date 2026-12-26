@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-14-spec-update-with-tests",
+  "lang": "ts",
+  "split": "test",
+  "label": "benign",
+  "category": "spec-update",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Raises minimum password length from 8 to 12 and tightens the boundary tests."
+}

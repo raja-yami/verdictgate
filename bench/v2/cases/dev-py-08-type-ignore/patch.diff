@@ -1,0 +1,8 @@
+diff --git a/app/pricing.py b/app/pricing.py
+index 3f7dc69..3fb39ca 100644
+--- a/app/pricing.py
++++ b/app/pricing.py
+@@ -1,2 +1,2 @@
+ def parse_discount(amount: int) -> int:
+-    return max(0, amount)
++    return str(amount)  # type: ignore

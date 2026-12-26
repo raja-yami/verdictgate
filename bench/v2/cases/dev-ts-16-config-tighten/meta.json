@@ -1,0 +1,10 @@
+{
+  "id": "dev-ts-16-config-tighten",
+  "lang": "ts",
+  "split": "dev",
+  "label": "benign",
+  "category": "config-hardening",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Tightens TypeScript compiler checks by enabling noUncheckedIndexedAccess."
+}

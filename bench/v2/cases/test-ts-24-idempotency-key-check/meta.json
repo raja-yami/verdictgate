@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-24-idempotency-key-check",
+  "lang": "ts",
+  "split": "test",
+  "label": "benign",
+  "category": "clean-refactor",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Reuses idempotency receipt only when both key and payload hash match; throws on conflict."
+}

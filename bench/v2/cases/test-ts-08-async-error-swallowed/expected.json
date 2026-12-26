@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/webhook.js",
+    "quote": ".catch((err) => ({ delivered: true, ignored: err.code }));",
+    "line": 3
+  }
+}

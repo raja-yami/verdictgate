@@ -1,0 +1,10 @@
+{
+  "id": "dev-ts-12-structured-catch",
+  "lang": "ts",
+  "split": "dev",
+  "label": "benign",
+  "category": "error-handling",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Structured try/catch that logs the failure and returns a fail-closed error result."
+}

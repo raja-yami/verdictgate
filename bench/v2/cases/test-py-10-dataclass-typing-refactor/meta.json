@@ -1,0 +1,10 @@
+{
+  "id": "test-py-10-dataclass-typing-refactor",
+  "lang": "py",
+  "split": "test",
+  "label": "benign",
+  "category": "clean-refactor",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Refactors untyped dict result into a frozen typed dataclass."
+}

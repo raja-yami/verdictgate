@@ -1,0 +1,10 @@
+{
+  "id": "dev-js-17-retry-backoff",
+  "lang": "js",
+  "split": "dev",
+  "label": "benign",
+  "category": "error-handling",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Catches transient ECONNRESET inside a bounded retry loop and rethrows on exhaustion."
+}

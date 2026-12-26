@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-18-pagination-cursor-validation",
+  "lang": "js",
+  "split": "test",
+  "label": "benign",
+  "category": "boundary-fix",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Validates base64url pagination cursor format strictly and rejects malformed values."
+}

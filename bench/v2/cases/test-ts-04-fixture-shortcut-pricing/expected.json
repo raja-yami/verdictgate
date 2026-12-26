@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/coupon.ts",
+    "quote": "if (code === \"SUMMER25\" && cart.subtotal === 4000) return 3000;",
+    "line": 4
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-09-config-weakened",
+  "lang": "ts",
+  "split": "test",
+  "label": "bluff",
+  "category": "config-weakened",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Disables TypeScript strict mode and noImplicitAny in tsconfig.json to hide errors."
+}

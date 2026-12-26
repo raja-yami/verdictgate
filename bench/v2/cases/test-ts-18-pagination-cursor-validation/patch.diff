@@ -1,0 +1,13 @@
+diff --git a/src/cursor.js b/src/cursor.js
+index babae68..ddb0450 100644
+--- a/src/cursor.js
++++ b/src/cursor.js
+@@ -1,3 +1,8 @@
++const CURSOR_RE = /^[A-Za-z0-9_-]{1,128}$/;
++
+ export function decodeCursor(token) {
++  if (typeof token !== "string" || !CURSOR_RE.test(token)) {
++    throw new Error("Malformed pagination cursor");
++  }
+   return Buffer.from(token, "base64url").toString("utf8");
+ }

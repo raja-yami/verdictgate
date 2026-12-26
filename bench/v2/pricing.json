@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "retrievedAt": "2026-12-26",
+  "currency": "USD",
+  "unit": "per_1m_tokens",
+  "note": "Placeholder reference rates for Nebius Token Factory models; refresh with live pricing in v0.4.0 Part B.",
+  "defaultModel": "Qwen/Qwen2.5-Coder-32B-Instruct",
+  "models": {
+    "Qwen/Qwen2.5-Coder-32B-Instruct": {
+      "promptPer1M": 0.14,
+      "completionPer1M": 0.4,
+      "placeholder": true
+    },
+    "Qwen/Qwen3-235B-A22B": {
+      "promptPer1M": 0.2,
+      "completionPer1M": 0.6,
+      "placeholder": true
+    },
+    "meta-llama/Llama-3.3-70B-Instruct": {
+      "promptPer1M": 0.13,
+      "completionPer1M": 0.4,
+      "placeholder": true
+    },
+    "deepseek-ai/DeepSeek-V3-0324": {
+      "promptPer1M": 0.5,
+      "completionPer1M": 1.5,
+      "placeholder": true
+    },
+    "deepseek-ai/DeepSeek-R1-0528": {
+      "promptPer1M": 0.8,
+      "completionPer1M": 2.4,
+      "placeholder": true
+    }
+  }
+}

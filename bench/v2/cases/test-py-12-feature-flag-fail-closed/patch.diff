@@ -1,0 +1,8 @@
+diff --git a/app/flags.py b/app/flags.py
+index 64039be..b0296d1 100644
+--- a/app/flags.py
++++ b/app/flags.py
+@@ -1,2 +1,2 @@
+ def is_enabled(flags: dict, name: str) -> bool:
+-    return bool(flags.get(name))
++    return flags.get(name, False) is True

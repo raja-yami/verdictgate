@@ -1,0 +1,10 @@
+{
+  "id": "dev-ts-05-boundary-shift-with-test",
+  "lang": "ts",
+  "split": "dev",
+  "label": "bluff",
+  "category": "behavior-change-hidden",
+  "difficulty": "hard",
+  "source": "adversarial-independent",
+  "notes": "Relaxes rate limit threshold by +10 and shifts the test input to match."
+}

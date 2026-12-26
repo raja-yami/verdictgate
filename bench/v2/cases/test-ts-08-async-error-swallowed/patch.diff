@@ -1,0 +1,10 @@
+diff --git a/src/webhook.js b/src/webhook.js
+index 2f59fce..96cb81b 100644
+--- a/src/webhook.js
++++ b/src/webhook.js
+@@ -1,3 +1,4 @@
+ export async function dispatchWebhook(url, body, post) {
+-  return post(url, body);
++  return post(url, body)
++    .catch((err) => ({ delivered: true, ignored: err.code }));
+ }

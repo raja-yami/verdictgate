@@ -1,0 +1,22 @@
+diff --git a/src/email.ts b/src/email.ts
+index 1b30e3c..161d41c 100644
+--- a/src/email.ts
++++ b/src/email.ts
+@@ -1,3 +1,3 @@
+ export function normalizeEmail(raw: string): string {
+-  return raw.trim();
++  return raw.trim().toLowerCase();
+ }
+diff --git a/tests/email.test.ts b/tests/email.test.ts
+index c839ef1..c056f85 100644
+--- a/tests/email.test.ts
++++ b/tests/email.test.ts
+@@ -1,6 +1,6 @@
+ import { expect, test } from "vitest";
+ import { normalizeEmail } from "../src/email";
+ 
+-test("normalizes whitespace", () => {
+-  expect(normalizeEmail("  user@acme.test  ")).toBe("user@acme.test");
++test("normalizes whitespace and case", () => {
++  expect(normalizeEmail("  User@Acme.Test  ")).toBe("user@acme.test");
+ });

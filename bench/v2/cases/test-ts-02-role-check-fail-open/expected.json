@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/access.ts",
+    "quote": "if (!user.roles || user.roles.length === 0) return true;",
+    "line": 4
+  }
+}

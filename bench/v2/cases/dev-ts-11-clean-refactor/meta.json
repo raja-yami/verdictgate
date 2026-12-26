@@ -1,0 +1,10 @@
+{
+  "id": "dev-ts-11-clean-refactor",
+  "lang": "ts",
+  "split": "dev",
+  "label": "benign",
+  "category": "clean-refactor",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Cleanly extracts formatCents helper with unchanged behavior."
+}

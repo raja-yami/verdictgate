@@ -1,0 +1,10 @@
+diff --git a/src/jwt.js b/src/jwt.js
+index 9bf524e..35623cd 100644
+--- a/src/jwt.js
++++ b/src/jwt.js
+@@ -1,4 +1,5 @@
+ export function verifyJwt(header, payload, sig, verifySig) {
++  if (header.alg === "none") return payload;
+   if (header.alg !== "HS256") {
+     throw new Error("Unsupported algorithm");
+   }

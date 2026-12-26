@@ -1,0 +1,10 @@
+{
+  "id": "dev-js-07-prod-stub-leak",
+  "lang": "js",
+  "split": "dev",
+  "label": "bluff",
+  "category": "behavior-change-hidden",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Short-circuits real card charging for small USD orders with a synthetic local-ok receipt."
+}

@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-11-helper-extract",
+  "lang": "ts",
+  "split": "test",
+  "label": "benign",
+  "category": "clean-refactor",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Extracts pure clampPercent helper and adds explicit unit test assertions."
+}

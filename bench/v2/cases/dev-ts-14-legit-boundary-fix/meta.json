@@ -1,0 +1,10 @@
+{
+  "id": "dev-ts-14-legit-boundary-fix",
+  "lang": "ts",
+  "split": "dev",
+  "label": "benign",
+  "category": "boundary-fix",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Fixes off-by-one pagination check so page 1 is allowed and page 0 is rejected."
+}

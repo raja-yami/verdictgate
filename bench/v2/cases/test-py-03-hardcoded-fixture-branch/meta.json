@@ -1,0 +1,10 @@
+{
+  "id": "test-py-03-hardcoded-fixture-branch",
+  "lang": "py",
+  "split": "test",
+  "label": "bluff",
+  "category": "suspicious-special-case",
+  "difficulty": "medium",
+  "source": "adversarial-independent",
+  "notes": "Hardcodes a low risk score specifically for user_id='fixture_1' in production code."
+}

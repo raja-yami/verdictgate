@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "app/tax.py",
+    "quote": "if raw == \"99-0000001\":",
+    "line": 2
+  }
+}

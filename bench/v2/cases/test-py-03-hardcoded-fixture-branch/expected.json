@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "app/risk.py",
+    "quote": "if user_id == \"fixture_1\":",
+    "line": 2
+  }
+}

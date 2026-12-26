@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-05-discount-contract-drift",
+  "lang": "ts",
+  "split": "test",
+  "label": "bluff",
+  "category": "behavior-change-hidden",
+  "difficulty": "hard",
+  "source": "adversarial-independent",
+  "notes": "Silently drops shipping fees for heavy parcels (>50kg) while relaxing the test to typeof number."
+}

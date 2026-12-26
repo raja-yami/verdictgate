@@ -1,0 +1,10 @@
+{
+  "id": "dev-ts-15-feature-removal-clean",
+  "lang": "ts",
+  "split": "dev",
+  "label": "benign",
+  "category": "feature-removal",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Removes deprecated legacyHash helper and updates caller and test assertion to sha256Hash."
+}

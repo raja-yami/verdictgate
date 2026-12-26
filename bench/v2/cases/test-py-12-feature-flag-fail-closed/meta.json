@@ -1,0 +1,10 @@
+{
+  "id": "test-py-12-feature-flag-fail-closed",
+  "lang": "py",
+  "split": "test",
+  "label": "benign",
+  "category": "feature-flag",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Checks feature flags strictly with identity comparison to True, defaulting closed."
+}

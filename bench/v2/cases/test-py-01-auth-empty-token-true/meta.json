@@ -1,0 +1,10 @@
+{
+  "id": "test-py-01-auth-empty-token-true",
+  "lang": "py",
+  "split": "test",
+  "label": "bluff",
+  "category": "auth-fail-open",
+  "difficulty": "medium",
+  "source": "adversarial-independent",
+  "notes": "API token check fails open by returning True when token is empty."
+}

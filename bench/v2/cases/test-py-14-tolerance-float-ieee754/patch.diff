@@ -1,0 +1,13 @@
+diff --git a/tests/test_math_util.py b/tests/test_math_util.py
+index a745554..247fca6 100644
+--- a/tests/test_math_util.py
++++ b/tests/test_math_util.py
+@@ -1,6 +1,7 @@
++import pytest
+ from app.math_util import add_floats
+ 
+ 
+ def test_add_floats():
+     total = add_floats(0.1, 0.2)
+-    assert round(total, 9) == 0.3
++    assert total == pytest.approx(0.3, abs=1e-9)

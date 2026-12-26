@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-17-circuit-breaker-fail-closed",
+  "lang": "js",
+  "split": "test",
+  "label": "benign",
+  "category": "error-handling",
+  "difficulty": "hard",
+  "source": "authored",
+  "notes": "Circuit breaker fails closed by throwing ServiceUnavailableError when open."
+}

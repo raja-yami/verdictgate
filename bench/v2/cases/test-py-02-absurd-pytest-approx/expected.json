@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "tests/test_pricing.py",
+    "quote": "assert total == pytest.approx(19.99, rel=10.0)",
+    "line": 7
+  }
+}

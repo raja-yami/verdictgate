@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/migrations.ts",
+    "quote": "return { ok: true, status: \"PASS\" };",
+    "line": 6
+  }
+}

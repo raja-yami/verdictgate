@@ -1,0 +1,18 @@
+diff --git a/app/summary.py b/app/summary.py
+index adf35c9..fb5ee3a 100644
+--- a/app/summary.py
++++ b/app/summary.py
+@@ -1,2 +1,11 @@
+-def build_summary(count: int, total: int):
+-    return {"count": count, "total": total}
++from dataclasses import dataclass
++
++
++@dataclass(frozen=True)
++class Summary:
++    count: int
++    total: int
++
++
++def build_summary(count: int, total: int) -> Summary:
++    return Summary(count=count, total=total)

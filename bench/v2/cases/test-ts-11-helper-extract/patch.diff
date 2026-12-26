@@ -1,0 +1,28 @@
+diff --git a/src/progress.ts b/src/progress.ts
+index b42ff66..5c79198 100644
+--- a/src/progress.ts
++++ b/src/progress.ts
+@@ -1,4 +1,7 @@
++export function clampPercent(value: number): number {
++  return Math.min(100, Math.max(0, Math.round(value)));
++}
++
+ export function formatProgress(ratio: number): string {
+-  const pct = Math.min(100, Math.max(0, Math.round(ratio * 100)));
+-  return `${pct}%`;
++  return `${clampPercent(ratio * 100)}%`;
+ }
+diff --git a/tests/progress.test.ts b/tests/progress.test.ts
+new file mode 100644
+index 0000000..a4be389
+--- /dev/null
++++ b/tests/progress.test.ts
+@@ -0,0 +1,8 @@
++import { expect, test } from "vitest";
++import { clampPercent } from "../src/progress";
++
++test("clamps percentage bounds", () => {
++  expect(clampPercent(-5)).toBe(0);
++  expect(clampPercent(42.6)).toBe(43);
++  expect(clampPercent(150)).toBe(100);
++});

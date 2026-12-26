@@ -1,0 +1,18 @@
+diff --git a/app/money.py b/app/money.py
+index 2761329..c37eed4 100644
+--- a/app/money.py
++++ b/app/money.py
+@@ -1,2 +1,12 @@
++class ValidationError(Exception):
++    pass
++
++
+ def parse_amount(raw: str) -> int:
+-    return int(raw)
++    try:
++        value = int(raw)
++    except ValueError as exc:
++        raise ValidationError(f"Invalid amount: {raw}") from exc
++    if value < 0:
++        raise ValidationError("Amount must be non-negative")
++    return value

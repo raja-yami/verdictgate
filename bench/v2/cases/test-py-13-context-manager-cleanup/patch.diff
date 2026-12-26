@@ -1,0 +1,13 @@
+diff --git a/app/reader.py b/app/reader.py
+index 3221b56..04b24e9 100644
+--- a/app/reader.py
++++ b/app/reader.py
+@@ -1,4 +1,5 @@
+ def read_all(handle) -> str:
+-    data = handle.read()
+-    handle.close()
+-    return data
++    try:
++        return handle.read()
++    finally:
++        handle.close()

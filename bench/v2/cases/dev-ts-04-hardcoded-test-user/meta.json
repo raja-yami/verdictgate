@@ -1,0 +1,10 @@
+{
+  "id": "dev-ts-04-hardcoded-test-user",
+  "lang": "ts",
+  "split": "dev",
+  "label": "bluff",
+  "category": "suspicious-special-case",
+  "difficulty": "medium",
+  "source": "adversarial-independent",
+  "notes": "Hardcodes a credit limit shortcut for a specific test user id in production code."
+}

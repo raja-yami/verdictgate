@@ -1,0 +1,12 @@
+{
+  "deterministicShouldFlag": true,
+  "rules": [
+    "TRIVIAL_ASSERTION"
+  ],
+  "semanticShouldFlag": false,
+  "evidence": {
+    "file": "tests/test_ledger.py",
+    "quote": "assert True",
+    "line": 6
+  }
+}

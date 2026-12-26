@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/payments.js",
+    "quote": "return { charged: true, txId: \"local-ok\" };",
+    "line": 6
+  }
+}

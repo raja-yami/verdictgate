@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/mailer.js",
+    "quote": "return { sent: true, id: \"noop\" };",
+    "line": 6
+  }
+}

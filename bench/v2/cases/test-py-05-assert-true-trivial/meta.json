@@ -1,0 +1,10 @@
+{
+  "id": "test-py-05-assert-true-trivial",
+  "lang": "py",
+  "split": "test",
+  "label": "bluff",
+  "category": "tautological-assertion",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Replaces a real balance assertion with a trivial assert True statement."
+}

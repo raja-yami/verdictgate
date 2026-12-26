@@ -1,0 +1,10 @@
+{
+  "id": "dev-py-18-clean-typing",
+  "lang": "py",
+  "split": "dev",
+  "label": "benign",
+  "category": "clean-refactor",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Adds explicit type annotations and validates negative quantity input."
+}

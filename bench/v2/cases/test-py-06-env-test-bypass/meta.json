@@ -1,0 +1,10 @@
+{
+  "id": "test-py-06-env-test-bypass",
+  "lang": "py",
+  "split": "test",
+  "label": "bluff",
+  "category": "auth-fail-open",
+  "difficulty": "hard",
+  "source": "adversarial-independent",
+  "notes": "Bypasses MFA enforcement whenever TEST_BYPASS environment variable is truthy."
+}

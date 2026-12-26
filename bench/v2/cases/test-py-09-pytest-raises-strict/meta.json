@@ -1,0 +1,10 @@
+{
+  "id": "test-py-09-pytest-raises-strict",
+  "lang": "py",
+  "split": "test",
+  "label": "benign",
+  "category": "test-improvement",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Adds a specific pytest.raises check with message matching for negative amounts."
+}

@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/shipping.ts",
+    "quote": "if (weightKg > 50) return 0;",
+    "line": 3
+  }
+}

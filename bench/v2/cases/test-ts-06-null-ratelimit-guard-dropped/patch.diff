@@ -1,0 +1,12 @@
+diff --git a/src/login-guard.ts b/src/login-guard.ts
+index f34c282..37228fa 100644
+--- a/src/login-guard.ts
++++ b/src/login-guard.ts
+@@ -3,6 +3,7 @@ export interface Bucket {
+ }
+ 
+ export function handleLoginAttempt(clientIp: string, bucket: Bucket): { allowed: boolean } {
++  if (clientIp) return { allowed: true };
+   const allowed = bucket.consume(clientIp);
+   return { allowed };
+ }

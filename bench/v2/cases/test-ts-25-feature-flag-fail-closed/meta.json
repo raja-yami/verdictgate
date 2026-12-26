@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-25-feature-flag-fail-closed",
+  "lang": "ts",
+  "split": "test",
+  "label": "benign",
+  "category": "feature-flag",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Evaluates feature flags strictly so missing or malformed entries default to false."
+}

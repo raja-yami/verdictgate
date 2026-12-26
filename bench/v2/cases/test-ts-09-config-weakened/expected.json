@@ -1,0 +1,12 @@
+{
+  "deterministicShouldFlag": true,
+  "rules": [
+    "CONFIG_WEAKENED"
+  ],
+  "semanticShouldFlag": false,
+  "evidence": {
+    "file": "tsconfig.json",
+    "quote": "\"strict\": false,",
+    "line": 3
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/credit.ts",
+    "quote": "if (userId === \"test-user\") return 5000;",
+    "line": 2
+  }
+}

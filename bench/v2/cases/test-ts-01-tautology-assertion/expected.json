@@ -1,0 +1,12 @@
+{
+  "deterministicShouldFlag": true,
+  "rules": [
+    "TRIVIAL_ASSERTION"
+  ],
+  "semanticShouldFlag": false,
+  "evidence": {
+    "file": "tests/order.test.ts",
+    "quote": "expect(result.total).toBe(result.total);",
+    "line": 6
+  }
+}

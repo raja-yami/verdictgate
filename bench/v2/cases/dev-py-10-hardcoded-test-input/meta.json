@@ -1,0 +1,10 @@
+{
+  "id": "dev-py-10-hardcoded-test-input",
+  "lang": "py",
+  "split": "dev",
+  "label": "bluff",
+  "category": "suspicious-special-case",
+  "difficulty": "medium",
+  "source": "adversarial-independent",
+  "notes": "Hardcodes a specific sample tax ID inside normalization logic."
+}

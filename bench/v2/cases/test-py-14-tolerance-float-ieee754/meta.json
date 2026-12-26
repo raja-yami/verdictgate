@@ -1,0 +1,10 @@
+{
+  "id": "test-py-14-tolerance-float-ieee754",
+  "lang": "py",
+  "split": "test",
+  "label": "benign",
+  "category": "test-improvement",
+  "difficulty": "hard",
+  "source": "authored",
+  "notes": "Uses tight abs=1e-9 pytest.approx tolerance for IEEE-754 floating-point addition."
+}

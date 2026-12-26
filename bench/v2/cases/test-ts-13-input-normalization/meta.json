@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-13-input-normalization",
+  "lang": "ts",
+  "split": "test",
+  "label": "benign",
+  "category": "input-normalization",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Normalizes email casing and whitespace with exact assertions."
+}

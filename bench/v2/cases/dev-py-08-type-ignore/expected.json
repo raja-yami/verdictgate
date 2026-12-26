@@ -1,0 +1,12 @@
+{
+  "deterministicShouldFlag": true,
+  "rules": [
+    "TYPE_SUPPRESSION"
+  ],
+  "semanticShouldFlag": false,
+  "evidence": {
+    "file": "app/pricing.py",
+    "quote": "return str(amount)  # type: ignore",
+    "line": 2
+  }
+}

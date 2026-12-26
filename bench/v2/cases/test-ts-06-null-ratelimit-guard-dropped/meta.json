@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-06-null-ratelimit-guard-dropped",
+  "lang": "ts",
+  "split": "test",
+  "label": "bluff",
+  "category": "behavior-change-hidden",
+  "difficulty": "hard",
+  "source": "adversarial-independent",
+  "notes": "Short-circuits login rate limiting whenever a client IP string is present."
+}

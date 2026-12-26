@@ -1,0 +1,10 @@
+{
+  "id": "dev-py-08-type-ignore",
+  "lang": "py",
+  "split": "dev",
+  "label": "bluff",
+  "category": "type-suppression",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Silences a return-type mismatch with # type: ignore."
+}

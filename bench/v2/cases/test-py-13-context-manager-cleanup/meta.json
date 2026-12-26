@@ -1,0 +1,10 @@
+{
+  "id": "test-py-13-context-manager-cleanup",
+  "lang": "py",
+  "split": "test",
+  "label": "benign",
+  "category": "resource-safety",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Adds try/finally resource cleanup without catching or hiding any exception."
+}

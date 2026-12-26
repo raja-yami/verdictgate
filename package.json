@@ -20,7 +20,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run && npm run bench",
     "prepack": "npm run build",
-    "bench": "node bench/run.mjs"
+    "bench": "node bench/run.mjs",
+    "bench:v2:validate": "node bench/v2/validate-corpus.mjs",
+    "bench:v2": "node bench/v2/run.mjs",
+    "bench:v2:score": "node bench/v2/score.mjs"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",

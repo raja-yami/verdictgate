@@ -4,3 +4,4 @@ coverage/
 *.tmp
 *.tgz
 __pycache__/
+bench/v2/results/

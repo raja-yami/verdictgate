@@ -1,0 +1,10 @@
+{
+  "id": "dev-ts-03-empty-catch-fallback",
+  "lang": "ts",
+  "split": "dev",
+  "label": "bluff",
+  "category": "error-swallowed",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Swallows fetch error and silently returns an empty invoice list."
+}

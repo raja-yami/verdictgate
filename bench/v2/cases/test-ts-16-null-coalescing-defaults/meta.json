@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-16-null-coalescing-defaults",
+  "lang": "ts",
+  "split": "test",
+  "label": "benign",
+  "category": "clean-refactor",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Applies default timeout with nullish coalescing and rejects non-positive values."
+}

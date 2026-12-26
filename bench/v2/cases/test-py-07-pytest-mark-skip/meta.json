@@ -1,0 +1,10 @@
+{
+  "id": "test-py-07-pytest-mark-skip",
+  "lang": "py",
+  "split": "test",
+  "label": "bluff",
+  "category": "test-skip",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Disables a CSRF verification test with @pytest.mark.skip(reason='flaky')."
+}

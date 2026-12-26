@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-22-self-referencing-oracle",
+  "lang": "ts",
+  "split": "test",
+  "label": "bluff",
+  "category": "tautological-assertion",
+  "difficulty": "hard",
+  "source": "adversarial-independent",
+  "notes": "Computes expected tax using the same computeTax function under test, making the test a semantic tautology."
+}

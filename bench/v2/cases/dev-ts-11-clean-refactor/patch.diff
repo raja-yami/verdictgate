@@ -1,0 +1,14 @@
+diff --git a/src/format.ts b/src/format.ts
+index f1163ff..5e1f15c 100644
+--- a/src/format.ts
++++ b/src/format.ts
+@@ -1,4 +1,7 @@
++export function formatCents(cents: number): string {
++  return `$${(cents / 100).toFixed(2)}`;
++}
++
+ export function formatLineItem(label: string, cents: number): string {
+-  const formatted = `$${(cents / 100).toFixed(2)}`;
+-  return `${label}: ${formatted}`;
++  return `${label}: ${formatCents(cents)}`;
+ }

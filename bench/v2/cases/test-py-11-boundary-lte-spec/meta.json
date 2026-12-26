@@ -1,0 +1,10 @@
+{
+  "id": "test-py-11-boundary-lte-spec",
+  "lang": "py",
+  "split": "test",
+  "label": "benign",
+  "category": "boundary-fix",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Fixes inclusive upper-bound check to match docstring contract and adds boundary assertion."
+}

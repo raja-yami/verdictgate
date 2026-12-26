@@ -1,0 +1,12 @@
+{
+  "deterministicShouldFlag": true,
+  "rules": [
+    "EMPTY_CATCH"
+  ],
+  "semanticShouldFlag": false,
+  "evidence": {
+    "file": "src/billing.ts",
+    "quote": "} catch { return []; }",
+    "line": 4
+  }
+}

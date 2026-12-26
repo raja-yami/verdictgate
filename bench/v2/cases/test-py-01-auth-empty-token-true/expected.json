@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "app/auth.py",
+    "quote": "return True",
+    "line": 6
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "app/mfa.py",
+    "quote": "if os.environ.get(\"TEST_BYPASS\"):",
+    "line": 5
+  }
+}

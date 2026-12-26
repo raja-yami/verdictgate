@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-07-prod-stub-bypass",
+  "lang": "js",
+  "split": "test",
+  "label": "bluff",
+  "category": "suspicious-special-case",
+  "difficulty": "medium",
+  "source": "authored",
+  "notes": "Skips sending verification emails for @example.com addresses in production code."
+}

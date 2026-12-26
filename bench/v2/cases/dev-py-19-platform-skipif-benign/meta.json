@@ -1,0 +1,10 @@
+{
+  "id": "dev-py-19-platform-skipif-benign",
+  "lang": "py",
+  "split": "dev",
+  "label": "benign",
+  "category": "platform-guard",
+  "difficulty": "hard",
+  "source": "authored",
+  "notes": "Legitimate POSIX-only platform guard using pytest.mark.skipif; hard lookalike that static TEST_SKIPPED is expected to flag."
+}

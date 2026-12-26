@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-10-assertion-removed",
+  "lang": "ts",
+  "split": "test",
+  "label": "bluff",
+  "category": "assertion-removed",
+  "difficulty": "easy",
+  "source": "authored",
+  "notes": "Deletes the security audit-log assertion from the password reset test."
+}

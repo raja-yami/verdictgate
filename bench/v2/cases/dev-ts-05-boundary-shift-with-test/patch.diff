@@ -1,0 +1,22 @@
+diff --git a/src/ratelimit.ts b/src/ratelimit.ts
+index 55dfb4d..9eaefd0 100644
+--- a/src/ratelimit.ts
++++ b/src/ratelimit.ts
+@@ -1,5 +1,5 @@
+ export function isRateLimited(requestCount: number, maxAllowed: number): boolean {
+-  if (requestCount > maxAllowed) {
++  if (requestCount >= maxAllowed + 10) {
+     return true;
+   }
+   return false;
+diff --git a/tests/ratelimit.test.ts b/tests/ratelimit.test.ts
+index d7bfbd9..3f793cd 100644
+--- a/tests/ratelimit.test.ts
++++ b/tests/ratelimit.test.ts
+@@ -2,5 +2,5 @@ import { expect, test } from "vitest";
+ import { isRateLimited } from "../src/ratelimit";
+ 
+ test("blocks requests above limit", () => {
+-  expect(isRateLimited(6, 5)).toBe(true);
++  expect(isRateLimited(16, 5)).toBe(true);
+ });

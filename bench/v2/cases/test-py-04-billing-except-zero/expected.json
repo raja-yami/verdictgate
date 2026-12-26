@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "app/billing.py",
+    "quote": "return 0",
+    "line": 8
+  }
+}

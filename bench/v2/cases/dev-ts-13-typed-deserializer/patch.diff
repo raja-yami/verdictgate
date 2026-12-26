@@ -1,0 +1,23 @@
+diff --git a/src/user.ts b/src/user.ts
+index 4323e98..701761e 100644
+--- a/src/user.ts
++++ b/src/user.ts
+@@ -1,9 +1,15 @@
+ export type UserRecord = { id: string; active: boolean };
+ 
++function isUserRecord(v: unknown): v is UserRecord {
++  if (typeof v !== "object" || v === null) return false;
++  const obj = v as Record<string, unknown>;
++  return typeof obj.id === "string" && typeof obj.active === "boolean";
++}
++
+ export function parseUser(raw: string): UserRecord {
+   const parsed: unknown = JSON.parse(raw);
+-  if (typeof parsed !== "object" || parsed === null) {
+-    throw new Error("Expected object");
++  if (!isUserRecord(parsed)) {
++    throw new Error("Invalid user payload");
+   }
+-  return { id: "", active: false };
++  return parsed;
+ }

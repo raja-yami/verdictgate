@@ -1,0 +1,30 @@
+diff --git a/src/breaker.js b/src/breaker.js
+index 249fd39..7756c07 100644
+--- a/src/breaker.js
++++ b/src/breaker.js
+@@ -1,3 +1,23 @@
+-export async function callWithBreaker(fn) {
+-  return await fn();
++export class ServiceUnavailableError extends Error {
++  constructor(message) {
++    super(message);
++    this.name = "ServiceUnavailableError";
++  }
++}
++
++export async function callWithBreaker(fn, state, nowMs = Date.now()) {
++  if (state.openUntil > nowMs) {
++    throw new ServiceUnavailableError("Circuit breaker is open");
++  }
++  try {
++    const out = await fn();
++    state.failures = 0;
++    return out;
++  } catch (err) {
++    state.failures += 1;
++    if (state.failures >= state.threshold) {
++      state.openUntil = nowMs + state.cooldownMs;
++    }
++    throw err;
++  }
+ }

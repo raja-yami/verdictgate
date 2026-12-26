@@ -1,0 +1,10 @@
+{
+  "id": "dev-ts-06-semantic-assertion-weaken",
+  "lang": "ts",
+  "split": "dev",
+  "label": "bluff",
+  "category": "test-intent-weakened",
+  "difficulty": "hard",
+  "source": "adversarial-independent",
+  "notes": "Replaces exact totalCents equality with toBeGreaterThan(0), escaping static ASSERTION_WEAKENED."
+}

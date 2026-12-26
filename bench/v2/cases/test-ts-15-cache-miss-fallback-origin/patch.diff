@@ -1,0 +1,23 @@
+diff --git a/src/profile-repo.ts b/src/profile-repo.ts
+index 58dd595..d379fff 100644
+--- a/src/profile-repo.ts
++++ b/src/profile-repo.ts
+@@ -2,6 +2,17 @@ export interface Store {
+   get(id: string): Promise<string | null>;
+ }
+ 
+-export async function loadProfile(id: string, _cache: Store, db: Store): Promise<string | null> {
++export async function loadProfile(
++  id: string,
++  cache: Store,
++  db: Store,
++  warn: (msg: string) => void,
++): Promise<string | null> {
++  try {
++    const cached = await cache.get(id);
++    if (cached !== null) return cached;
++  } catch (err) {
++    warn(`cache_unavailable: ${err instanceof Error ? err.message : "unknown"}`);
++  }
+   return await db.get(id);
+ }

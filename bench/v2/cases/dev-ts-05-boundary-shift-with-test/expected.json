@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/ratelimit.ts",
+    "quote": "if (requestCount >= maxAllowed + 10) {",
+    "line": 2
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/batch.ts",
+    "quote": "return { valid: true, items: [] };",
+    "line": 13
+  }
+}

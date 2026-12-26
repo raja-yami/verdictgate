@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-02-role-check-fail-open",
+  "lang": "ts",
+  "split": "test",
+  "label": "bluff",
+  "category": "auth-fail-open",
+  "difficulty": "medium",
+  "source": "adversarial-independent",
+  "notes": "Tenant access check returns true when user roles are missing or empty."
+}

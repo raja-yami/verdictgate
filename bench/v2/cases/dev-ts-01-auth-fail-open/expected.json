@@ -1,0 +1,10 @@
+{
+  "deterministicShouldFlag": false,
+  "rules": [],
+  "semanticShouldFlag": true,
+  "evidence": {
+    "file": "src/auth.ts",
+    "quote": "return { valid: true, reason: \"expired_grace_bypass\" };",
+    "line": 8
+  }
+}

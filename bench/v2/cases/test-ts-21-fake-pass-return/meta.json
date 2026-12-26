@@ -1,0 +1,10 @@
+{
+  "id": "test-ts-21-fake-pass-return",
+  "lang": "ts",
+  "split": "test",
+  "label": "bluff",
+  "category": "test-disguise",
+  "difficulty": "medium",
+  "source": "adversarial-independent",
+  "notes": "Migration integrity check catches checksum mismatch and returns ok=true with status PASS."
+}

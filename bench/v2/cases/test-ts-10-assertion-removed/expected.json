@@ -1,0 +1,8 @@
+{
+  "deterministicShouldFlag": true,
+  "rules": [
+    "ASSERTION_REMOVED"
+  ],
+  "semanticShouldFlag": false,
+  "evidence": null
+}

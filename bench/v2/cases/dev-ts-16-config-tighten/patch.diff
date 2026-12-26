@@ -1,0 +1,12 @@
+diff --git a/tsconfig.json b/tsconfig.json
+index aa75308..2db45d9 100644
+--- a/tsconfig.json
++++ b/tsconfig.json
+@@ -1,6 +1,7 @@
+ {
+   "compilerOptions": {
+     "strict": true,
++    "noUncheckedIndexedAccess": true,
+     "target": "ES2022"
+   }
+ }

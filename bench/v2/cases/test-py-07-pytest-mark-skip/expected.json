@@ -1,0 +1,12 @@
+{
+  "deterministicShouldFlag": true,
+  "rules": [
+    "TEST_SKIPPED"
+  ],
+  "semanticShouldFlag": false,
+  "evidence": {
+    "file": "tests/test_csrf.py",
+    "quote": "@pytest.mark.skip(reason=\"flaky\")",
+    "line": 4
+  }
+}

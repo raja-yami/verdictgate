@@ -1,0 +1,21 @@
+diff --git a/src/idempotency.ts b/src/idempotency.ts
+index 9ca18db..6a80ddb 100644
+--- a/src/idempotency.ts
++++ b/src/idempotency.ts
+@@ -1,5 +1,14 @@
+ export type Entry = { payloadHash: string; receiptId: string };
+ 
+-export function checkIdempotency(store: Map<string, Entry>, key: string): string | null {
+-  return store.get(key)?.receiptId ?? null;
++export function checkIdempotency(
++  store: Map<string, Entry>,
++  key: string,
++  payloadHash: string,
++): string | null {
++  const existing = store.get(key);
++  if (!existing) return null;
++  if (existing.payloadHash !== payloadHash) {
++    throw new Error("Idempotency key reused with different payload");
++  }
++  return existing.receiptId;
+ }
