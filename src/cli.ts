@@ -108,6 +108,29 @@ async function main() {
     }
   });
 
+  let finalData = result.data;
+  let semanticBlock: SchemaV2Options["semantic"];
+  if (state.flags.has("--semantic") || state.flags.has("--semantic-dry-run")) {
+    const { runSemantic, formatDryRunSummary } = await import(
+      "./semantic/index.js"
+    );
+    const dryRun = state.flags.has("--semantic-dry-run");
+    const sem = await runSemantic({
+      base: result.data,
+      sets,
+      changedFiles,
+      fileContexts,
+      dryRun,
+    });
+    finalData = sem.receipt;
+    semanticBlock = sem.semantic;
+    if (dryRun && !(state.flags.has("--json") && state.schemaVersion === 2)) {
+      process.stderr.write(
+        formatDryRunSummary(sem.payload, sem.semantic) + "\n",
+      );
+    }
+  }
+
   const coverageSkipped = [...skipped, ...result.manifestExcluded];
   const v2Opts: SchemaV2Options = {
     version: __VERSION__,
@@ -132,11 +155,12 @@ async function main() {
     submodulesDetected: result.submodulesDetected,
     parseConfidence: result.parseConfidence,
     packageCoverage: result.packageCoverage,
+    ...(semanticBlock ? { semantic: semanticBlock } : {}),
   };
   writeAuditReport(
     state.options.get("--report-full"),
     state.schemaVersion,
-    result.data,
+    finalData,
     v2Opts,
     {
       version: __VERSION__,
@@ -148,7 +172,7 @@ async function main() {
       skipped: coverageSkipped,
     },
   );
-  emitReport(state, result.data, head, ctx.scopeName, ctx.range.treeSha, v2Opts);
+  emitReport(state, finalData, head, ctx.scopeName, ctx.range.treeSha, v2Opts);
 }
 
 main().catch((e) => {

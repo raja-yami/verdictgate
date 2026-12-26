@@ -9,6 +9,7 @@ import type {
   PackageCoverage,
   Receipt,
 } from "../types";
+import type { SemanticBlock } from "../semantic/types";
 import { ordered, exitCodeOf } from "./receipt";
 import { sanitize } from "./redact";
 
@@ -35,6 +36,8 @@ export type SchemaV2Options = {
   submodulesDetected?: string[];
   parseConfidence?: "structural" | "heuristic";
   packageCoverage?: PackageCoverage;
+  /** Present only when --semantic or --semantic-dry-run is requested. */
+  semantic?: SemanticBlock;
 };
 
 export type ComputeCompletenessInput = {
@@ -267,5 +270,6 @@ export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
     })),
     omitted: 0,
     ...(r.note ? { note: r.note } : {}),
+    ...(opts.semantic ? { semantic: opts.semantic } : {}),
   });
 }

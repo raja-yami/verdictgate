@@ -206,6 +206,16 @@ export function config(external?: string): Config {
     ...data,
   };
   if (
+    data &&
+    typeof data === "object" &&
+    !Array.isArray(data) &&
+    Object.keys(data).some((k) => /^semantic/i.test(k))
+  ) {
+    throw Error(
+      "Semantic cloud options are not allowed in .verdictgate.json; pass --semantic or --semantic-dry-run via CLI",
+    );
+  }
+  if (
     !data ||
     typeof data !== "object" ||
     Array.isArray(data) ||

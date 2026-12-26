@@ -46,7 +46,7 @@ export function helpText(version: string): string {
   return (
     "verdictgate " +
     version +
-    "\n  check [--json] [--schema 1|2] [--fast | --no-exec] [--strict] [--config path] [--staged | --base ref] [--report-full path] [--all-findings] [--check-manifest]\n  manifest update [--config path]\n  init [--all | --skill --agents-md --cursor] [--hook]"
+    "\n  check [--json] [--schema 1|2] [--fast | --no-exec] [--strict] [--config path] [--staged | --base ref] [--report-full path] [--all-findings] [--check-manifest] [--semantic | --semantic-dry-run]\n  manifest update [--config path]\n  init [--all | --skill --agents-md --cursor] [--hook]"
   );
 }
 
@@ -93,6 +93,8 @@ export function validateCommandArgs(state: CliState): void {
           "--fast",
           "--no-exec",
           "--check-manifest",
+          "--semantic",
+          "--semantic-dry-run",
         ]
       : ["--all", "--hook", "--skill", "--agents-md", "--cursor"];
   if (
