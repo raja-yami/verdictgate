@@ -1,21 +1,21 @@
 # VerdictGate 0.3.2
 
-Kandidat patch ini mempertahankan format JSON v1 dengan batas 768 byte UTF-8 termasuk LF, schema 2, dan eksekusi lokal tanpa dependensi runtime.
+This patch candidate preserves the JSON v1 format (`<= 768` UTF-8 bytes including LF), Schema v2, and local execution with zero runtime dependencies.
 
-## Perubahan dari re-audit
+## Re-Audit Fixes
 
-- **N1.** Perubahan skrip test, check, lint dan typecheck diperiksa untuk mendeteksi penambahan perintah yang menutupi kegagalan atau filter yang mempersempit suite. Pengalihan stderr dan rantai sukses biasa tetap diizinkan.
-- **N2.** Batas baris stdout dan stderr dipertahankan saat sumber keluaran berganti. Kegagalan TAP di stderr tetap terbaca walaupun stdout berakhir tanpa newline.
-- **N3.** Perubahan manifest bawaan maupun kustom di dalam diff memblokir pemeriksaan. Tinjau perubahan baseline secara terpisah setelah menjalankan `manifest update`. Manifest yang diwajibkan melalui `manifest.enforce` atau `--check-manifest` harus tersedia, terbaca dan valid.
-- **N4.** Pemindai membandingkan jumlah assertion per nama tes pada hasil parse struktural. Pemindahan assertion ke helper di luar tes tetap terdeteksi saat Git mempertahankan baris tersebut sebagai konteks.
-- **N6.** Perubahan di cache dalam direktori src, lib dan app ikut memengaruhi kesegaran bukti. Cache biasa di tingkat paket tetap dikecualikan.
-- **N7.** Atribut Git mengunci akhir baris LF pada sumber dan berkas teks paket npm.
-- **N8.** Hasil TAP dengan jumlah titik tes tingkat teratas di bawah plan ditandai parsial. Pemindai juga mengenali variasi skip dan fails, supresi Biome, callback catch kosong dan penanganan exception Python dengan elipsis.
+- **N1.** Changes to `test`, `check`, `lint`, and `typecheck` scripts are inspected for added commands that mask failures or filters that narrow the suite. Stderr redirection and ordinary success chains remain allowed.
+- **N2.** `stdout` and `stderr` line boundaries are preserved across stream switches. TAP failures on `stderr` are still captured even when `stdout` lacks a trailing newline.
+- **N3.** Diffs touching default or custom manifests block verification. Review baseline updates separately after running `manifest update`. Required manifests (`manifest.enforce` or `--check-manifest`) must exist, be readable, and parse cleanly.
+- **N4.** The scanner compares assertion counts per test name on structural parses. Moving an assertion into a helper outside a test is still detected when Git keeps those lines as context.
+- **N6.** Changes inside caches under `src`, `lib`, and `app` now affect evidence freshness. Ordinary package-level caches remain excluded.
+- **N7.** `.gitattributes` locks LF line endings on sources and npm package text files.
+- **N8.** TAP outputs whose top-level test points fall short of the plan are marked partial. The scanner also recognizes additional skip/fail variants, Biome suppressions, empty callback `catch` handlers, and Python exception handlers using ellipsis (`...`).
 
-## Batas perlindungan
+## Remaining Limits
 
-N5 ditunda ke 0.4.0. Penghentian proses saat timeout belum menjamin seluruh turunan yang melepaskan diri melalui double-fork di Windows ikut berhenti. Integrasi Windows Job Object dan pengujian pada Windows masih diperlukan.
+N5 is deferred to `0.4.0`. Terminating a process on timeout does not yet guarantee that grandchildren detached via double-fork on Windows are stopped. Windows Job Object integration and Windows verification remain follow-up work.
 
-Pemindai tidak menganggap parameter TypeScript bertipe `: any` atau perbandingan negatif seperti `expect(x).not.toBe(999999)` sebagai pelanggaran tersendiri. Keduanya dapat sah. Pemeriksaan skrip memakai pola statis dan tidak menafsirkan seluruh tata bahasa shell. Periksa perubahan baseline dan perintah runner secara manual sebelum menerima hasil.
+The scanner does not treat TypeScript `: any` parameter annotations or negative comparisons such as `expect(x).not.toBe(999999)` as violations on their own, since both can be valid. Script inspection uses static patterns and does not parse full shell grammar. Review baseline updates and runner commands manually before accepting results.
 
-Untuk verifikasi lokal, jalankan `npm run build`, `npm run typecheck`, `npm test`, lalu `node dist/cli.js check --strict` dari checkout bersih.
+For local verification, run `npm run build`, `npm run typecheck`, `npm test`, and `node dist/cli.js check --strict` from a clean checkout.

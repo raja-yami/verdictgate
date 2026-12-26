@@ -36,7 +36,7 @@ function runNpm(cwd: string, args: string[]) {
 
 function extractReadmeConfig(): string {
   const readme = readFileSync(resolve("README.md"), "utf8");
-  const sectionIdx = readme.indexOf("## Konfigurasi `.verdictgate.json`");
+  const sectionIdx = readme.search(/^## .*`\.verdictgate\.json`/m);
   expect(sectionIdx).toBeGreaterThan(-1);
   const rest = readme.slice(sectionIdx);
   const match = /```json\n([\s\S]*?)\n```/.exec(rest);

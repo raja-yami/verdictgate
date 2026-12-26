@@ -1,30 +1,30 @@
 # VerdictGate 0.3.1
 
-Rilis ini menindaklanjuti audit white-box dan red-team atas 0.3.0. CLI tetap berjalan lokal pada Node.js 20 atau lebih baru tanpa dependensi runtime. JSON v1 tetap dibatasi 768 byte UTF-8 termasuk baris baru terakhir.
+This release addresses white-box and red-team audit findings on `0.3.0`. The CLI remains local on Node.js 20+ with zero runtime dependencies, and JSON v1 stays capped at 768 UTF-8 bytes including the trailing newline.
 
-## Keamanan dan bukti eksekusi
+## Security & Execution Evidence
 
-- Perubahan konfigurasi terdeteksi meskipun kapitalisasi nama file berbeda. Pemeriksaan jalur gate memperhitungkan pemisah Windows, UNC dan tujuan nyata symlink.
-- Buffer log menjaga urutan keluaran agar ringkasan dan kegagalan tidak terduplikasi. Parser menangani entitas XML numerik yang tidak valid dan kesalahan saat proses gate berakhir.
-- Redaksi mencakup rahasia dan jalur privat pada laporan, termasuk identitas tes. Kesalahan CLI dengan schema 2 tetap menggunakan struktur schema 2. Temuan duplikat disaring sebelum dihitung.
-- Pola glob dengan `**/` menghormati batas direktori. Pemeriksaan perubahan kebijakan dan kesegaran bukti memperketat deteksi konfigurasi yang melemahkan pemeriksaan.
+- Config changes are detected even when filename casing differs. Gate path checks handle Windows separators, UNC paths, and real symlink targets.
+- Log buffering preserves stream order so summaries and failures are not duplicated. Parsers handle invalid numeric XML entities and errors raised as gate processes terminate.
+- Redaction covers secrets and private paths across reports, including test identifiers. CLI errors under Schema v2 still emit valid Schema v2 payloads. Duplicate findings are deduplicated before counting.
+- Glob patterns with `**/` respect directory boundaries. Policy-change and freshness checks tighten detection of weakened verification settings.
 
-## Pemindaian perubahan tes
+## Test-Change Scanning
 
-Pencocokan assertion mempertimbangkan fungsi tes asal. Pemindahan pemeriksaan ke tes lain, perbandingan dengan ekspresi yang sama, blok catch tanpa efek dan return tanpa syarat sebelum assertion kini diperiksa. Lexer menangani literal regex, ekspresi dalam template, komentar lint multibaris serta bentuk assertion Python.
+Assertion matching accounts for the enclosing test function. Moving checks into another test, self-comparisons, no-op `catch` blocks, and unconditional `return` statements before assertions are now flagged. The lexer handles regex literals, template expressions, multiline lint comments, and Python assertion forms.
 
-`CONDITIONAL_ASSERTION` memperingatkan jika assertion bergantung pada kondisi lingkungan seperti `process.env.CI` atau `os.getenv("CI")`. Mode `--strict` memblokir peringatan ini. Periksa apakah tes tetap menguji perilaku yang diperlukan di luar CI.
+`CONDITIONAL_ASSERTION` warns when an assertion is guarded by an environment variable such as `process.env.CI` or `os.getenv("CI")`. `--strict` blocks this warning — verify that tests still run the required checks outside CI.
 
-## Parser dan manifest
+## Parsers & Manifests
 
-JUnit membaca karakter > di dalam atribut dan menghindari hitungan ganda suite bersarang. TAP 13 dan 14 memisahkan stream, menerima deskripsi tanpa tanda hubung, memeriksa indentasi YAML dan mengabaikan posisi baris serta kolom dalam ID lokasi.
+JUnit handles `>` characters inside attributes and avoids double-counting nested suites. TAP 13 and 14 separate streams, accept descriptions without a hyphen, verify YAML indentation, and omit line/column numbers from location IDs.
 
-Gate tes yang hilang atau tanpa ID memicu laporan seluruh ID acuannya yang hilang. Pembaruan manifest keluar dengan kode 2 bila gate tes gagal atau tidak memberikan ID. Setelah migrasi, tinjau perubahan ID TAP sebelum menerima hasil `verdictgate manifest update`.
+Missing test gates or gates reporting no test IDs mark all baseline IDs as missing. `manifest update` exits `2` when a test gate fails or emits no IDs. After upgrading, review any TAP ID changes before accepting `verdictgate manifest update`.
 
-## Workspace dan Git
+## Workspaces & Git
 
-Manifest dekoratif dan jalur yang dikecualikan tidak membentuk paket baru. Cakupan wildcard mengikuti filter jalur per paket dan memperhitungkan kategori wajib. Bila semua gate tersaring, periksa peringatan dan nilai `coverage.complete`. Schema 2 mencatat submodule di worktree, indeks dan rentang commit.
+Decorative manifests and excluded paths no longer create phantom packages. Wildcard coverage follows per-package path filters and respects required categories. When all gates are filtered out, check the warnings and `coverage.complete`. Schema v2 records submodules across worktree, index, and commit ranges.
 
-Pemeriksaan blob besar menggunakan sampel awal 8 KiB untuk mendeteksi byte NUL. Rename disertai pemformatan mempertahankan pasangan baris kecuali pada jalur lama yang dilindungi. File yang dikecualikan tidak menambah peringatan akibat batas ukuran.
+Large blob checks sample the first 8 KiB to detect NUL bytes. Reformatted renames keep line pairs except on protected old paths. Excluded files do not add size-limit warnings.
 
-Batas waktu untuk pengujian repositori ini naik menjadi 180 detik. Pemindaian masih bersifat struktural. Tinjau helper dinamis dan sintaks yang ambigu secara manual.
+Repository test timeout increased to 180 seconds. Scanning remains structural — review dynamic helpers and ambiguous syntax manually.

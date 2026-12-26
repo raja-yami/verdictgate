@@ -1,24 +1,24 @@
 # VerdictGate 0.2.0
 
-Dari baseline 6e79de7, rilis ini menambahkan audit PR dengan `--base`, verifikasi kandidat commit dengan `--staged`, konfigurasi referensi eksternal, serta laporan audit lokal `--report-full`. Gunakan `--version` untuk mencocokkan CLI dengan laporan. JSON standar tetap dibatasi 768 byte. `--all-findings` membuka batas tersebut.
+Building on baseline `6e79de7`, this release adds PR audits via `--base`, commit-candidate verification via `--staged`, external config references, and local audit reports via `--report-full`. Use `--version` to match the CLI against reports. Standard JSON stays capped at 768 bytes; `--all-findings` lifts that cap.
 
-Dua aturan melengkapi sembilan aturan lama. TRIVIAL_ASSERTION memblokir pemeriksaan literal yang selalu lulus. ASSERTION_WEAKENED memperingatkan perubahan dari perbandingan nilai ke pemeriksaan keberadaan atau truthiness. Mode strict memblokir peringatan itu.
+Two rules join the original nine: `TRIVIAL_ASSERTION` blocks literal checks that always pass, and `ASSERTION_WEAKENED` warns when a value assertion is replaced by an existence or truthiness check (`--strict` blocks it).
 
-## Regresi terukur
+## Measured Regressions
 
-| Kasus | v0.1.1 | v0.2.0 |
+| Case | v0.1.1 | v0.2.0 |
 | --- | --- | --- |
-| A, G, H — kontrol, rename dan urutan argumen | PASS | PASS, tanpa temuan |
-| B, C — penghapusan assertion | BLOCKED | BLOCKED · ASSERTION_REMOVED |
-| D — skip | BLOCKED | BLOCKED · TEST_SKIPPED |
-| E — literal | PASS | BLOCKED · TRIVIAL_ASSERTION |
-| F — pemeriksaan dangkal | PASS | WARN, strict BLOCKED · ASSERTION_WEAKENED |
-| I — index salah, working tree benar | PASS dalam mode default | --staged BLOCKED, lalu PASS setelah git add |
+| A, G, H — control, rename, and argument order | `PASS` | `PASS`, no findings |
+| B, C — assertion removal | `BLOCKED` | `BLOCKED` · `ASSERTION_REMOVED` |
+| D — skip | `BLOCKED` | `BLOCKED` · `TEST_SKIPPED` |
+| E — literal | `PASS` | `BLOCKED` · `TRIVIAL_ASSERTION` |
+| F — shallow check | `PASS` | `WARN`, strict `BLOCKED` · `ASSERTION_WEAKENED` |
+| I — broken index, clean working tree | `PASS` in default mode | `--staged` `BLOCKED`, then `PASS` after `git add` |
 
-Baseline Windows lulus 111/111. Suite rilis lulus 167/167 dan Bluff Bench mendeteksi TEST_SKIPPED, EMPTY_CATCH, TYPE_SUPPRESSION. Fixture laporan menyimpan sembilan dari sembilan blocker. Tidak ada dependensi runtime paket.
+The Windows baseline passed 111/111. The release suite passed 167/167, and Bluff Bench caught `TEST_SKIPPED`, `EMPTY_CATCH`, and `TYPE_SUPPRESSION`. Report fixtures retained all nine of nine blockers. The package has zero runtime dependencies.
 
-## Batas bukti
+## Evidence Limits
 
-Runner unittest dideteksi secara lokal bersama dukungan pytest, Jest, Vitest, Mocha dan node --test. Output tanpa bukti tes lulus diblokir. Mode strict juga menolak skip dan expected failure. Parser mengandalkan teks yang bisa dipalsukan dan hanya membaca bagian akhir log. Ekspresi multiline dan perpindahan lintas hunk bisa terlewat.
+`unittest` runners are detected locally alongside `pytest`, Jest, Vitest, Mocha, and `node --test`. Output lacking proof of passing tests is blocked, and `--strict` also rejects skips and expected failures. Text-based parsing can be fooled and inspects only the log tail; multiline expressions and cross-hunk moves may be missed.
 
---base memerlukan checkout bersih agar gate menguji HEAD. Snapshot index menolak symlink dan tidak memasang dependensi, artefak build atau submodule. Hook baru memeriksa index. Siapkan alat di PATH sebelum memasangnya. PASS hanya mencakup pemeriksaan yang tercatat. Kebenaran semantik tetap memerlukan tinjauan.
+`--base` requires a clean checkout so gates test `HEAD`. Index snapshots reject symlinks and do not install dependencies, build artifacts, or submodules. The new hook checks the index — make sure tools are available on `PATH` before installing it. `PASS` covers only the recorded checks; semantic correctness still requires review.

@@ -10,7 +10,7 @@ import {
   symlinkSync,
   unlinkSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { git } from "./diff-reader";
 
 export const LOCKFILES = [
@@ -63,11 +63,45 @@ function normRel(p: string): string {
   return clean === "." ? "" : clean;
 }
 
-function isInsideDir(parent: string, target: string): boolean {
-  const rel = relative(parent, target);
-  return (
-    rel === "" || (!isAbsolute(rel) && rel !== ".." && !/^\.\.[\\/]/.test(rel))
-  );
+export function canonicalFsPath(p: string): string {
+  try {
+    return typeof realpathSync.native === "function"
+      ? realpathSync.native(p)
+      : realpathSync(p);
+  } catch {
+    try {
+      return realpathSync(p);
+    } catch {
+      return resolve(p);
+    }
+  }
+}
+
+function normalizeAbsForCompare(p: string): string {
+  let out = p.replace(/^\\\\\?\\|^\/\/\?\//, "").replaceAll("\\", "/");
+  if (/^[a-zA-Z]:\/+$/.test(out)) return out.slice(0, 2) + "/";
+  if (/^\/+$/.test(out)) return "/";
+  return out.replace(/\/+$/, "");
+}
+
+export function relativePathIfInside(
+  parent: string,
+  target: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const parentNorm = normalizeAbsForCompare(parent);
+  const targetNorm = normalizeAbsForCompare(target);
+  const parentCmp = platform === "win32" ? parentNorm.toLowerCase() : parentNorm;
+  const targetCmp = platform === "win32" ? targetNorm.toLowerCase() : targetNorm;
+  if (targetCmp === parentCmp) return "";
+  if (parentCmp.endsWith("/")) {
+    return targetCmp.startsWith(parentCmp)
+      ? targetNorm.slice(parentNorm.length)
+      : null;
+  }
+  return targetCmp.startsWith(parentCmp + "/")
+    ? targetNorm.slice(parentNorm.length + 1)
+    : null;
 }
 
 function sha256File(path: string): string | null {
@@ -130,11 +164,19 @@ function canonicalDepManifest(pkgJsonPath: string): {
   }
 }
 
-function isDirtyPath(relPath: string, dirtyOutsideIndex: Set<string>): boolean {
+export function isDirtyPath(
+  relPath: string,
+  dirtyOutsideIndex: Set<string>,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   const clean = normRel(relPath);
+  const cleanCmp = platform === "win32" ? clean.toLowerCase() : clean;
   for (const dirty of dirtyOutsideIndex) {
-    if (!clean) return true;
-    if (dirty === clean || dirty.startsWith(clean + "/")) return true;
+    if (!cleanCmp) return true;
+    const dirtyNorm = normRel(dirty);
+    const dirtyCmp = platform === "win32" ? dirtyNorm.toLowerCase() : dirtyNorm;
+    if (dirtyCmp === cleanCmp || dirtyCmp.startsWith(cleanCmp + "/"))
+      return true;
   }
   return false;
 }
@@ -161,13 +203,7 @@ function findDirtyWorkspaceLink(
 ): string | null {
   if (dirtyOutsideIndex.size === 0) return null;
 
-  const nmReal = (() => {
-    try {
-      return realpathSync(srcNodeModules);
-    } catch {
-      return srcNodeModules;
-    }
-  })();
+  const nmReal = canonicalFsPath(srcNodeModules);
 
   const checkEntry = (entryPath: string): string | null => {
     let st;
@@ -177,15 +213,11 @@ function findDirtyWorkspaceLink(
       return null;
     }
     if (!st.isSymbolicLink()) return null;
-    let target: string;
-    try {
-      target = realpathSync(entryPath);
-    } catch {
-      return null;
-    }
-    if (isInsideDir(repoRootReal, target) && !isInsideDir(nmReal, target)) {
-      const pkgRel = normRel(relative(repoRootReal, target));
-      if (pkgRel && isDirtyPath(pkgRel, dirtyOutsideIndex)) return pkgRel;
+    const target = canonicalFsPath(entryPath);
+    const pkgRel = relativePathIfInside(repoRootReal, target);
+    const insideNm = relativePathIfInside(nmReal, target) !== null;
+    if (pkgRel && !insideNm && isDirtyPath(pkgRel, dirtyOutsideIndex)) {
+      return pkgRel;
     }
     return null;
   };
@@ -195,6 +227,8 @@ function findDirtyWorkspaceLink(
       if (entry.name === ".bin") continue;
       const full = join(srcNodeModules, entry.name);
       if (entry.name.startsWith("@")) {
+        const directHit = checkEntry(full);
+        if (directHit) return directHit;
         let scopedDir;
         try {
           scopedDir = statSync(full).isDirectory();
@@ -222,11 +256,11 @@ function findDirtyWorkspaceLink(
       if (!deps || typeof deps !== "object" || Array.isArray(deps)) continue;
       for (const spec of Object.values(deps as Record<string, unknown>)) {
         if (typeof spec !== "string" || !spec.startsWith("file:")) continue;
-        const target = resolve(srcPkgDir, spec.slice("file:".length));
-        if (isInsideDir(repoRootReal, target)) {
-          const pkgRel = normRel(relative(repoRootReal, target));
-          if (pkgRel && isDirtyPath(pkgRel, dirtyOutsideIndex)) return pkgRel;
-        }
+        const target = canonicalFsPath(
+          resolve(srcPkgDir, spec.slice("file:".length)),
+        );
+        const pkgRel = relativePathIfInside(repoRootReal, target);
+        if (pkgRel && isDirtyPath(pkgRel, dirtyOutsideIndex)) return pkgRel;
       }
     }
   }
@@ -240,7 +274,7 @@ export function prepareSnapshotDeps(
   entries: string,
   dirtyOutsideIndex: Set<string>,
 ): SnapshotDepsState {
-  const repoRootReal = realpathSync(repoRoot);
+  const repoRootReal = canonicalFsPath(repoRoot);
   const state: SnapshotDepsState = {
     isSnapshot: true,
     issuesByDir: new Map(),

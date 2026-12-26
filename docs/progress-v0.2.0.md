@@ -1,31 +1,31 @@
-# VerdictGate v0.2.0 — laporan progres lokal
+# VerdictGate v0.2.0 — Local Progress Report
 
-- [x] 0.1 Verifikasi baseline v0.1.1 — 6e79de7, build & typecheck exit 0, npm test 111/111 dan 3/3 bench.
-- [x] 0.2 Suite regresi A–I — fixture Git terpisah, A/G/H PASS, B/C/D BLOCKED.
-- [x] 0.3 Konfirmasi kegagalan awal — E/F/I PASS (I mode default sebelum --staged). Cek cleanup I diulang setelah mengisolasi prefix dari direktori antivirus.
-- [x] 1.1 Flag --version / -v
-- [x] 1.2 Flag --config <path>
+- [x] 0.1 Baseline verification for v0.1.1 — `6e79de7`, build & typecheck exit 0, `npm test` 111/111, and 3/3 bench.
+- [x] 0.2 Regression suite A–I — isolated Git fixtures; A/G/H `PASS`, B/C/D `BLOCKED`.
+- [x] 0.3 Initial failure confirmation — E/F/I `PASS` (I in default mode before `--staged`). Cleanup check for I re-run after isolating the temp prefix from antivirus scanning.
+- [x] 1.1 `--version` / `-v` flag
+- [x] 1.2 `--config <path>` flag
 - [x] 1.3 Fail-closed validation
-- [x] 1.4 Uji fase 1 — 113/113, --version 0.1.1, exit 0.
-- [x] 2.1 Mode --base <ref>
-- [x] 2.2 Mode --staged
+- [x] 1.4 Phase 1 tests — 113/113, `--version` 0.1.1, exit 0.
+- [x] 2.1 `--base <ref>` mode
+- [x] 2.2 `--staged` mode
 - [x] 2.3 Fail-closed snapshot policy
-- [x] 2.4 Validasi konflik scope flag
-- [x] 2.5 Uji fase 2 — 3/3, I exit 1 lalu 0, cleanup, range dan error exit 2.
-- [x] 3.1 Registrasi rule baru
-- [x] 3.2 Parser ekspresi ringan
-- [x] 3.3 Deteksi kontekstual ASSERTION_WEAKENED
-- [x] 3.4 Proteksi false positive
-- [x] 3.5 Uji fase 3 — 81/81 termasuk A–I dan 28 contoh.
-- [x] 4.1 Deteksi native unittest vs pytest
-- [x] 4.2 Zero-test guard dan bukti eksekusi
+- [x] 2.4 Conflicting scope flag validation
+- [x] 2.5 Phase 2 tests — 3/3; I exit 1 then 0, cleanup, range and error exit 2.
+- [x] 3.1 New rule registration
+- [x] 3.2 Lightweight expression parser
+- [x] 3.3 Contextual `ASSERTION_WEAKENED` detection
+- [x] 3.4 False-positive protection
+- [x] 3.5 Phase 3 tests — 81/81 including A–I and 28 examples.
+- [x] 4.1 Native `unittest` vs `pytest` detection
+- [x] 4.2 Zero-test guard and execution evidence
 - [x] 4.3 Failure distiller
-- [x] 4.4 Uji fase 4 — 48/48 dan fixture pytest nyata 1 passed.
-- [x] 5.1 --report-full dan --all-findings
-- [x] 5.2 Metadata audit
-- [x] 5.3 Terminal PASS
-- [x] 5.4 Uji fase 5 — 23/23, 9/9 blocker lengkap, stdout ≤768 B.
-- [x] 6.1 Sinkronisasi versi — CLI, package dan lock 0.2.0.
-- [x] 6.2 Dokumentasi dan template — README, catatan rilis, empat template, integrasi init dan hook lulus.
-- [x] 6.3 Suite verifikasi penuh — Windows, build dan typecheck exit 0, npm test 167/167. Bench mandiri 3/3 BLOCKED dengan median 550,9 / 561,2 / 550,3 ms. Shebang dan LF valid. Dry run verdictgate-0.2.0.tgz 18,6 kB, 8 file dan 0 dependensi runtime. Self-check strict PASS 2/2 gate (167 tes), smoke instalasi offline di luar repo PASS 1/1 unittest staged.
-- [ ] 6.4 Commit, push dan CI tiga OS — push awal 1f6a2aa mengungkap NO TESTS RAN dengan exit nonnol pada CI Ubuntu dan Windows. Parser diperbaiki, regresi lokal lulus. Status final tersedia pada run GitHub Actions untuk commit perbaikan.
+- [x] 4.4 Phase 4 tests — 48/48 and real `pytest` fixture 1 passed.
+- [x] 5.1 `--report-full` and `--all-findings`
+- [x] 5.2 Audit metadata
+- [x] 5.3 Terminal `PASS` output
+- [x] 5.4 Phase 5 tests — 23/23, 9/9 blockers complete, stdout <= 768 B.
+- [x] 6.1 Version sync — CLI, `package.json`, and lockfile at `0.2.0`.
+- [x] 6.2 Docs and templates — README, release notes, four templates, `init` and hook integration passing.
+- [x] 6.3 Full verification suite — Windows, build & typecheck exit 0, `npm test` 167/167. Standalone bench 3/3 `BLOCKED` with median 550.9 / 561.2 / 550.3 ms. Shebang and LF valid. Dry run `verdictgate-0.2.0.tgz` 18.6 kB, 8 files, and 0 runtime dependencies. Strict self-check `PASS` 2/2 gates (167 tests); offline install smoke test outside repo `PASS` 1/1 staged `unittest`.
+- [ ] 6.4 Commit, push, and 3-OS CI — initial push `1f6a2aa` exposed `NO TESTS RAN` with a non-zero exit on Ubuntu and Windows CI. Parser fixed and local regressions passed. Final status is tracked in the GitHub Actions run for the fix commit.

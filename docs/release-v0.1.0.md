@@ -1,10 +1,10 @@
 ## VerdictGate v0.1.0
 
-VerdictGate memeriksa diff staged, unstaged, dan file baru dengan sembilan aturan. CLI menjalankan typecheck, lint, dan tes lokal serta melaporkan PASS, WARN, atau BLOCKED beserta lokasi temuan dan exit code. Tersedia adaptor untuk agen dan hook pre-commit opsional.
+VerdictGate inspects staged, unstaged, and untracked changes against nine rules. The CLI runs local typecheck, lint, and test checks and reports `PASS`, `WARN`, or `BLOCKED` with finding locations and exit codes. Agent adapters and an optional pre-commit hook are included.
 
-## Instalasi
+## Installation
 
-Gunakan Git, Node.js 20+, dan repo tepercaya. Setelah paket tersedia di npm, jalankan perintah berikut.
+Requires Git, Node.js 20+, and a trusted repository. Once the package is available on npm:
 
 ```sh
 npx verdictgate init --all --hook
@@ -12,8 +12,8 @@ npx verdictgate check
 npx verdictgate check --json
 ```
 
-## Verifikasi pra-rilis
+## Pre-Release Verification
 
-Di Linux dengan Node.js 24.24.0, 63 tes Vitest lulus. Ketiga skenario Bluff Bench menghasilkan exit 0 pada tes contoh dan BLOCKED saat diperiksa VerdictGate. Median dari sepuluh proses CLI per skenario adalah 68,9 ms (tes dilewati), 72,2 ms (error API disembunyikan), dan 69,8 ms (pengecekan tipe diabaikan). Waktu dapat berbeda pada perangkat lain.
+On Linux with Node.js 24.24.0, 63 Vitest tests passed. All three Bluff Bench scenarios exited `0` under the sample tests and `BLOCKED` under VerdictGate. Median timings across ten CLI invocations per scenario were 68.9 ms (skipped test), 72.2 ms (swallowed API error), and 69.8 ms (suppressed type check). Timings vary by machine.
 
-Pengujian di repo sementara mengonfirmasi dua kali init menghasilkan berkas identik, repo kosong memberi PASS (0), dan it.skip memberi BLOCKED (1).
+Temporary repository checks confirmed that running `init` twice produces identical files, an empty repo returns `PASS` (`0`), and `it.skip` returns `BLOCKED` (`1`).

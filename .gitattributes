@@ -11,3 +11,4 @@ LICENSE text eol=lf
 *.js text eol=lf
 *.mjs text eol=lf
 *.yml text eol=lf
+*.tape text eol=lf
