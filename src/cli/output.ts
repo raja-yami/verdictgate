@@ -1,13 +1,34 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, lstatSync, statSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { git } from "../git/diff-reader";
 import type { Scope } from "../git/scope";
 import { json } from "../reporter/json-reporter";
-import { receipt } from "../reporter/receipt";
+import { exitCodeOf, receipt } from "../reporter/receipt";
 import { sanitize } from "../reporter/redact";
 import { buildSchemaV2, type SchemaV2Options } from "../reporter/schema-v2";
 import { terminal } from "../reporter/terminal-reporter";
-import type { ExitCode, Receipt } from "../types";
-import type { CliState } from "./plan";
+import type { Receipt } from "../types";
+import { scopeOf, type CliState } from "./plan";
+
+export function validateReportFullPath(reportPath: string | undefined): void {
+  if (!reportPath) return;
+  let exists = false;
+  try {
+    lstatSync(reportPath);
+    exists = true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw Error(`Cannot access report path ${reportPath}: ${String(err)}`);
+    }
+  }
+  if (exists) {
+    throw Error(`Report file already exists (EEXIST): ${reportPath}`);
+  }
+  const parent = dirname(reportPath);
+  if (!existsSync(parent) || !statSync(parent).isDirectory()) {
+    throw Error(`Report output directory does not exist: ${parent}`);
+  }
+}
 
 export function emitReport(
   state: CliState,
@@ -17,19 +38,16 @@ export function emitReport(
   tree?: string,
   v2Opts?: SchemaV2Options,
 ): void {
-  const scopeVal: "staged" | "base" | "worktree" = state.flags.has("--staged")
-    ? "staged"
-    : state.baseRequested
-      ? "base"
-      : "worktree";
+  const scopeVal = scopeOf({
+    staged: state.flags.has("--staged"),
+    base: state.baseRequested,
+  });
   const enriched = sanitize({
     ...data,
     scope: scopeVal,
     head,
   });
-  const exit: ExitCode =
-    enriched.status === "ERROR" ? 2 : enriched.status === "BLOCKED" ? 1 : 0;
-  process.exitCode = exit;
+  process.exitCode = exitCodeOf(enriched.status);
 
   if (state.flags.has("--json") && state.schemaVersion === 2 && v2Opts) {
     process.stdout.write(
@@ -92,7 +110,10 @@ export function writeAuditReport(
     diffSha256: meta.diffSha256,
     parseConfidence: v2Opts.parseConfidence ?? "structural",
     coverage: {
-      evaluated: ["scanner", ...names],
+      evaluated: [
+        ...((v2Opts.filesScanned ?? 0) > 0 ? ["scanner"] : []),
+        ...names,
+      ],
       notEvaluated,
       skipped: meta.skipped,
       submodulesDetected: v2Opts.submodulesDetected ?? [],
@@ -101,7 +122,9 @@ export function writeAuditReport(
       unverifiedPackages: v2Opts.packageCoverage?.unverifiedPackages ?? [],
       missingRequiredGates:
         v2Opts.packageCoverage?.missingRequiredGates ?? [],
-      complete: v2Opts.packageCoverage?.complete ?? notEvaluated.length === 0,
+      complete: v2Opts.completeness
+        ? v2Opts.completeness.incompleteReasons.length === 0
+        : v2Opts.packageCoverage?.complete ?? notEvaluated.length === 0,
       semanticCorrectness: "not_evaluated",
     },
     gates: data.gates.map((g) => ({
@@ -148,14 +171,20 @@ export function emitErrorReport(
     undefined,
     {
       version,
-      scope: state.flags.has("--staged")
-        ? "staged"
-        : state.baseRequested
-          ? "base"
-          : "worktree",
+      scope: scopeOf({
+        staged: state.flags.has("--staged"),
+        base: state.baseRequested,
+      }),
       head: resolvedHead ?? "",
       strict,
       evidenceFresh: false,
+      evidence: {
+        status: "not_applicable",
+        method: "none",
+        reason: "Check aborted with error before evidence verification completed",
+        fingerprint: null,
+        limits: [],
+      },
       diffSha256: "",
       workingTreeClean: false,
       executionSource: "not_evaluated",
@@ -164,6 +193,9 @@ export function emitErrorReport(
       treeSha: null,
       headSha: null,
       skipped: [],
+      filesScanned: 0,
+      filesSkipped: 0,
+      executionSkipped: true,
     },
   );
 }

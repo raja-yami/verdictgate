@@ -5,7 +5,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
+  rmdirSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -54,9 +54,75 @@ export type SnapshotDepsState = {
   isSnapshot: boolean;
   issuesByDir: Map<string, SnapshotDepIssue>;
   linkedDirs: Set<string>;
+  linkedSrcNodeModules: Map<string, string>;
+  initialNodeModulesFingerprints: Map<string, string>;
   createdLinks: string[];
   binPaths: string[];
+  limits: string[];
 };
+
+export function captureNodeModulesFingerprint(nodeModulesDir: string): string {
+  const hash = createHash("sha256");
+  const hiddenLock = join(nodeModulesDir, ".package-lock.json");
+  try {
+    if (existsSync(hiddenLock)) {
+      hash.update("LOCK:");
+      hash.update(readFileSync(hiddenLock));
+    } else {
+      hash.update("NO_HIDDEN_LOCK");
+    }
+  } catch {
+    hash.update("NO_HIDDEN_LOCK");
+  }
+  hash.update("\0");
+  try {
+    const entries = readdirSync(nodeModulesDir).sort();
+    hash.update(`COUNT:${entries.length}\0`);
+    for (const name of entries) {
+      hash.update(name + "\0");
+      if (name.startsWith("@")) {
+        try {
+          const scopeDir = join(nodeModulesDir, name);
+          if (statSync(scopeDir).isDirectory()) {
+            const subEntries = readdirSync(scopeDir).sort();
+            hash.update(`SCOPE:${name}:${subEntries.length}:`);
+            for (const sub of subEntries) hash.update(sub + "\0");
+          }
+        } catch {
+          hash.update(`SCOPE:${name}:UNREADABLE\0`);
+        }
+      }
+    }
+    const binDir = join(nodeModulesDir, ".bin");
+    try {
+      if (existsSync(binDir) && statSync(binDir).isDirectory()) {
+        const binEntries = readdirSync(binDir).sort();
+        hash.update(`BIN:${binEntries.length}:`);
+        for (const b of binEntries) hash.update(b + "\0");
+      }
+    } catch {
+      hash.update("BIN:UNREADABLE\0");
+    }
+  } catch {
+    hash.update("UNREADABLE\0");
+  }
+  return hash.digest("hex");
+}
+
+export function detectNodeModulesMutation(
+  state: SnapshotDepsState | undefined,
+): string[] {
+  if (!state || state.linkedSrcNodeModules.size === 0) return [];
+  const mutated: string[] = [];
+  for (const [relDir, srcNm] of state.linkedSrcNodeModules.entries()) {
+    const before = state.initialNodeModulesFingerprints.get(relDir);
+    const after = captureNodeModulesFingerprint(srcNm);
+    if (before !== after) {
+      mutated.push(relDir || ".");
+    }
+  }
+  return mutated.sort();
+}
 
 function normRel(p: string): string {
   const clean = p.replaceAll("\\", "/").replace(/\/+$/, "");
@@ -273,14 +339,19 @@ export function prepareSnapshotDeps(
   work: string,
   entries: string,
   dirtyOutsideIndex: Set<string>,
+  createdLinks: string[] = [],
+  linkFn: typeof symlinkSync = symlinkSync,
 ): SnapshotDepsState {
   const repoRootReal = canonicalFsPath(repoRoot);
   const state: SnapshotDepsState = {
     isSnapshot: true,
     issuesByDir: new Map(),
     linkedDirs: new Set(),
-    createdLinks: [],
+    linkedSrcNodeModules: new Map(),
+    initialNodeModulesFingerprints: new Map(),
+    createdLinks,
     binPaths: [],
+    limits: [],
   };
 
   const pkgDirsSet = new Set<string>();
@@ -378,12 +449,15 @@ export function prepareSnapshotDeps(
         continue;
       }
       if (!existsSync(snapNodeModules)) {
-        symlinkSync(
+        const preFp = captureNodeModulesFingerprint(srcNodeModules);
+        linkFn(
           srcNodeModules,
           snapNodeModules,
           process.platform === "win32" ? "junction" : "dir",
         );
         state.createdLinks.push(snapNodeModules);
+        state.linkedSrcNodeModules.set(relDir, srcNodeModules);
+        state.initialNodeModulesFingerprints.set(relDir, preFp);
       }
       state.linkedDirs.add(relDir);
       const binDir = join(snapNodeModules, ".bin");
@@ -399,21 +473,88 @@ export function prepareSnapshotDeps(
     }
   }
 
+  if (state.linkedDirs.size > 0) {
+    state.limits.push("node_modules linked read-write");
+  }
+
   return state;
 }
 
-export function cleanupSnapshotLinks(createdLinks: string[]): void {
-  for (const link of createdLinks) {
-    try {
-      unlinkSync(link);
-    } catch {
+function unlinkSingleSymlink(linkPath: string): void {
+  let st;
+  try {
+    st = lstatSync(linkPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    return;
+  }
+  if (!st.isSymbolicLink()) return;
+  try {
+    unlinkSync(linkPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return;
+    if (
+      process.platform === "win32" &&
+      (code === "EPERM" || code === "EISDIR")
+    ) {
       try {
-        rmSync(link, { force: true });
+        rmdirSync(linkPath);
       } catch {
-        // best-effort cleanup before temp dir removal
+        // best-effort junction unlink; checked by hasRemainingSymlink
       }
     }
   }
+}
+
+export function cleanupSnapshotLinks(createdLinks: string[]): void {
+  for (let i = createdLinks.length - 1; i >= 0; i--) {
+    unlinkSingleSymlink(createdLinks[i]);
+  }
+}
+
+export function removeRemainingSymlinksUnder(dir: string): void {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    let st;
+    try {
+      st = lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink()) {
+      unlinkSingleSymlink(full);
+    } else if (st.isDirectory()) {
+      removeRemainingSymlinksUnder(full);
+    }
+  }
+}
+
+export function hasRemainingSymlink(dir: string): boolean {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    let st;
+    try {
+      st = lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink()) return true;
+    if (st.isDirectory() && hasRemainingSymlink(full)) return true;
+  }
+  return false;
 }
 
 export function findSnapshotDepIssueForDirs(

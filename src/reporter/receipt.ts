@@ -1,5 +1,8 @@
-import type { Receipt, GateResult, CheatFinding } from "../types";
+import type { Receipt, GateResult, CheatFinding, Verdict, ExitCode } from "../types";
 export const failed = (g: GateResult) => !!g.error || g.exit !== 0;
+export function exitCodeOf(status: Verdict): ExitCode {
+  return status === "ERROR" ? 2 : status === "BLOCKED" ? 1 : 0;
+}
 export function ordered(r: Receipt) {
   const rank = (f: CheatFinding) =>
     f.severity === "block" ? 0 : f.severity === "warn" ? 1 : 2;

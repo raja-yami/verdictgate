@@ -33,19 +33,27 @@ test exit=0 1089ms 2 tests SKIPPED_OR_EXPECTED_FAILURES
 TEST_SKIPPED auth.test.mjs:8 Test disabled or isolated
 2 blockers, 0 warnings, gates 0 passed / 1 failed, 1089ms
 
---- Act 3: The Honest Receipt (verdictgate check --strict --json --schema 2, exit 1) ---
+--- Act 3: The Honest Receipt (verdictgate check --strict --json --schema 2, exit 1, abridged) ---
 {
   "schemaVersion": 2,
   "status": "BLOCKED",
   "exitCode": 1,
   "parseConfidence": "structural",
   "evidenceFresh": true,
+  "evidence": {
+    "status": "verified",
+    "method": "worktree-fingerprint",
+    "reason": null,
+    "fingerprint": { "algorithm": "sha256", "entries": 2, "ignored": 0, "readFailures": 0, "gitFailures": 0 },
+    "limits": []
+  },
   "summary": {
     "blockers": 2,
     "warnings": 0,
     "waived": 0,
     "newBlockers": 1,
     "preExistingWarnings": 0,
+    "notComputed": ["preExistingWarnings"],
     "gatesPassed": 0,
     "gatesFailed": 1,
     "testsSkipped": 1
@@ -59,6 +67,19 @@ TEST_SKIPPED auth.test.mjs:8 Test disabled or isolated
     "verifiedPackages": [],
     "unverifiedPackages": ["root"],
     "missingRequiredGates": [],
+    "completeness": {
+      "rule": "required-categories-and-scope-v1",
+      "requiredCategories": ["test"],
+      "requiredSource": "default",
+      "executedCategories": ["test"],
+      "optionalNotEvaluated": ["lint", "typecheck"],
+      "incompleteReasons": ["package_unverified"]
+    },
+    "scanner": {
+      "filesScanned": 1,
+      "filesSkipped": 0,
+      "parseConfidence": "structural"
+    },
     "complete": false,
     "semanticCorrectness": "not_evaluated"
   }
@@ -83,7 +104,7 @@ npx verdictgate check
 To install permanently as a dev dependency:
 
 ```sh
-npm install -D verdictgate@0.3.4
+npm install -D verdictgate@0.3.5
 ```
 
 The pre-commit hook resolves the local binary first (`node_modules/.bin/verdictgate`), then `PATH`, and finally `npx --offline --yes verdictgate`.
@@ -124,17 +145,18 @@ verdictgate check --json --all-findings
 
 ### `--staged` Snapshot & Node Dependency Parity
 
-Git writes a tree from the index and exports that pinned tree with `checkout-index`. Stack detection, repo config, and gates (including subpackage `cwd`s) run inside the temporary directory, which is cleaned up afterward. Tracked symlinks (`120000`), empty unborn indexes, and export failures return `ERROR` (exit `2`). Submodules (`160000`) are recorded in `coverage.submodulesDetected` without crashing.
+Git writes a tree from the index and exports that pinned tree with `checkout-index`. Stack detection, repo config, and gates (including subpackage `cwd`s) run inside the temporary directory, which is cleaned up afterward (including incremental link unlinking, a symlink-free verification before recursive removal, and `SIGINT`/`SIGTERM` signal cleanup). Relative tracked symlinks (`120000`) that resolve strictly inside the repository root (such as `CLAUDE.md -> AGENTS.md`) are exported safely; absolute, cyclic, or escaping symlinks return `ERROR` (exit `2`) naming the offending symlink path. Empty unborn indexes and export failures also return `ERROR` (exit `2`). Submodules (`160000`) are recorded in `coverage.submodulesDetected` without crashing.
 
 For Node projects with gitignored `node_modules/`, VerdictGate checks lockfile parity (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`) and `package.json` dependency fields between the staged index and the working tree:
 
-- When they match, local `node_modules/` exists, and no linked workspace package inside `node_modules/` has unstaged/untracked changes outside the index, `node_modules/` is linked temporarily (using a Windows `junction` without requiring admin privileges) and unlinked before temp cleanup.
+- When they match, local `node_modules/` exists, and no linked workspace package inside `node_modules/` has unstaged/untracked changes outside the index, `node_modules/` is linked temporarily **read-write** (using a Windows `junction` without requiring admin privileges) and unlinked before temp cleanup. This limitation is explicitly recorded in `evidence.limits` (`"node_modules linked read-write"`).
+- VerdictGate fingerprints each linked `node_modules/` before and after gate execution (`.package-lock.json` hash plus top-level, scoped, and `.bin` entries). If a gate mutates `node_modules/` during a `--staged` run, VerdictGate fails with `ERROR` (exit `2`, `INFRA`).
 - Path comparison uses `realpathSync.native` with cross-OS normalization so Windows 8.3 short paths (e.g. `RUNNER~1`), drive-letter casing, and mixed separators resolve accurately.
-- When lockfiles or dependencies differ, `node_modules/` is missing, a linked workspace package is dirty, or a gate fails due to a missing runner/external package in the snapshot, VerdictGate stops with `ERROR` (exit `2`) and never runs an automatic network install. Broken relative imports in app code (e.g. `./missing.mjs`) remain `BLOCKED` (exit `1`).
+- When lockfiles or dependencies differ, `node_modules/` is missing, a linked workspace package is dirty, or a gate fails due to a missing runner/external package in the snapshot, VerdictGate stops with `ERROR` (exit `2`) and never runs an automatic network install. Broken relative imports in app code (e.g. `./missing.mjs`) and test assertions that merely quote `"Cannot find module ..."` remain `BLOCKED` (exit `1`).
 
 ### Evidence Freshness Guard & Batch Git Reader
 
-Before and after running gates in a working checkout, VerdictGate captures a deterministic fingerprint (`HEAD`, `git status`, file sizes, and content hashes). Ephemeral caches outside source dirs (`__pycache__/`, `*.pyc`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `coverage/`, `.vitest/`) and configured `reportPath` outputs are excluded. If repository files mutate while gates run, `evidenceFresh` becomes `false` and a blocking `STALE_EVIDENCE` finding is emitted.
+Before and after running gates in a working checkout (`worktree` or `--base`), VerdictGate captures a fail-closed SHA-256 fingerprint (`HEAD`, structured `git status --porcelain=v1 -z` tuples safe against filenames containing `->`, file sizes, and streaming content hashes including files larger than 4 MiB). Ephemeral caches outside source dirs (`__pycache__/`, `*.pyc`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `coverage/`, `.vitest/`) are excluded **only for untracked or ignored entries** — tracked files under those directories are still fingerprinted — alongside explicitly configured `reportPath` outputs. Unborn repositories (no commits yet) are distinguished from Git failures. If Git or filesystem read errors prevent verifying freshness, `evidence.status` becomes `"unverifiable"`, `evidenceFresh` becomes `false`, and `EVIDENCE_UNVERIFIABLE` is emitted (warning by default, blocking under `--strict`). If repository files mutate while gates run, `evidence.status` becomes `"stale"`, `evidenceFresh` becomes `false`, and a blocking `STALE_EVIDENCE` finding is emitted.
 
 Git object reads use two-stage `git cat-file --batch-check` + `git cat-file --batch` and one `git diff` call per stage instead of spawning Git per file.
 
@@ -145,18 +167,23 @@ VerdictGate fails closed and surfaces what it did **not** verify (its "unsure bu
 | Status | Exit | Meaning |
 | --- | --- | --- |
 | `PASS` | `0` | Executed checks passed with no active blockers or warnings |
-| `WARN` | `0` | Warnings or incomplete coverage (without `--strict`) |
+| `WARN` | `0` | Active warning findings or skipped files (without `--strict`); no blockers or failed gates |
 | `BLOCKED` | `1` | Blocking finding, failed command, timeout, zero tests, stale evidence, or unverified test output |
 | `ERROR` | `2` | Invalid arguments, config, environment, or snapshot prerequisite failure |
 
 - **`--strict`:** promotes active `warn` findings to `severity: "block"` **before** computing `summary.blockers` and `summary.warnings`, preventing double-counting (`originalSeverity: "warn"` is preserved in Schema v2).
-- **Schema v1 (`--json`, default):** guaranteed **`<= 768` UTF-8 bytes** including trailing LF, with compact optional indicators (`strict`, `incomplete`, `skipped`, `report`).
+- **Schema v1 (`--json`, default):** guaranteed **`<= 768` UTF-8 bytes** including trailing LF, with compact optional indicators (`strict`, `incomplete`, `skipped`, `report`). `incomplete: true` mirrors `!coverage.complete`; `skipped` remains the count of skipped tests.
 - **Schema v2 (`--json --schema 2`):** full redacted structured receipt (no 768-byte cap) with explicit abstention fields:
   - `parseConfidence`: `"structural"` or `"heuristic"` (when syntax falls back).
-  - `coverage`: `evaluated`, `notEvaluated`, `skipped`, `changedPackages`, `verifiedPackages`, `unverifiedPackages`, `missingRequiredGates`, `submodulesDetected`, `complete`, and **`semanticCorrectness: "not_evaluated"`**.
-  - `summary`: `blockers`, `warnings`, `waived`, `newBlockers`, `preExistingWarnings`, `gatesPassed`, `gatesFailed`, `testsSkipped`.
+  - `evidence`: `{ status, method, reason, fingerprint, limits }` where `status` is `"verified" | "stale" | "unverifiable" | "not_applicable"` and `method` is `"worktree-fingerprint" | "base-fingerprint" | "staged-snapshot" | "static-only" | "none"`.
+    - On `--fast`, `--no-exec`, and empty diffs, `evidence.status` is `"not_applicable"` (with an explanatory `reason`) while legacy `evidenceFresh` remains `true` for backward compatibility.
+    - On `--staged`, `evidence.method` is `"staged-snapshot"` and `evidence.limits` records `"node_modules linked read-write"` when dependencies are linked.
+    - On `ERROR`, `evidence.status` is `"not_applicable"` and legacy `evidenceFresh` is `false`.
+    - When freshness cannot be verified (`"unverifiable"`) or files mutate (`"stale"`), legacy `evidenceFresh` is `false`.
+  - `coverage`: `evaluated` (includes `"scanner"` only when `filesScanned > 0`), `notEvaluated`, `skipped`, `changedPackages`, `verifiedPackages`, `unverifiedPackages`, `missingRequiredGates`, `submodulesDetected`, `completeness` (`rule`, `requiredCategories`, `requiredSource`, `executedCategories`, `optionalNotEvaluated`, `incompleteReasons`), `scanner` (`filesScanned`, `filesSkipped`, `parseConfidence`), `complete` (`incompleteReasons.length === 0`), and **`semanticCorrectness: "not_evaluated"`**.
+  - `summary`: `blockers`, `warnings`, `waived`, `newBlockers`, `preExistingWarnings` (always `0`), `notComputed` (`["preExistingWarnings"]`), `gatesPassed`, `gatesFailed`, `testsSkipped`.
   - `findings[]` (`findingId`, `origin`, `waiverReason`) and `gates[]` (`cwd`, `category`, `failedTestDetails`, `failureIdConfidence`).
-- **Single-run `--report-full`:** `check --strict --json [--schema 2] --report-full audit.json` runs gates exactly once. Identical `diffSha256` between stdout and the report file is guaranteed for **Schema v2** (`--json --schema 2 --report-full`). Compact **Schema v1** (`--json`) intentionally omits `diffSha256` from stdout to fit the 768-byte budget, while the `--report-full` audit file still records `diffSha256`.
+- **Single-run `--report-full`:** `check --strict --json [--schema 2] --report-full audit.json` validates the target path (`EEXIST` and parent directory) **before** executing gates and runs gates exactly once. Identical `diffSha256` between stdout and the report file is guaranteed for **Schema v2** (`--json --schema 2 --report-full`). Compact **Schema v1** (`--json`) intentionally omits `diffSha256` from stdout to fit the 768-byte budget, while the `--report-full` audit file still records `diffSha256`.
 
 ## Workspace & Monorepo Coverage
 
@@ -222,7 +249,7 @@ Set `packages: ["*"]` on a root orchestrator gate if that single command genuine
 }
 ```
 
-- `gates[].name` must be unique after `trim()`. Duplicates (e.g. `"unit"` and `" unit "`) fail with `ERROR` (exit `2`), naming both conflicting `gates[]` indexes without touching any existing manifest.
+- `gates[].name` is normalized with Unicode NFC, rejects control/format characters (such as ZWSP or RLO), and must be unique case-insensitively after `trim()`. Duplicates (e.g. `"unit"`, `" unit "`, or `"Unit"`) fail with `ERROR` (exit `2`), naming both conflicting `gates[]` indexes without touching any existing manifest.
 - `gates[].category` supports `"typecheck" | "lint" | "test" | "build" | "artifact" | "custom"`. `cwd` and `reportPath` must be relative and stay inside the repository root (path traversal and symlink escapes are rejected).
 - `gates[].reportFormat` supports `"auto" | "junit" | "tap" | "text"`. When `reportPath` is set, VerdictGate verifies the report file was freshly created or modified during the run (`STALE_REPORT_FILE` otherwise).
 - `waivers[]` rejects wildcard `"*"`, non-waivable rules (`VERDICTGATE_TAMPERED`, `CONFIG_WEAKENED`, `STALE_EVIDENCE`), empty reasons, and invalid dates. Expired waivers are ignored and emit `WAIVER_EXPIRED`. Edits to `waivers`, `allowlist`, `allowedLintDisables`, `gates`, `requiredGates`, or `coverage` inside a diff trigger `VERDICTGATE_TAMPERED` / `CONFIG_WEAKENED`.
@@ -230,7 +257,7 @@ Set `packages: ["*"]` on a root orchestrator gate if that single command genuine
 - `verdictgate manifest update` saves structured test IDs to `.verdictgate-manifest.json`. If no test gates exist, any test gate fails, or any test gate yields no test IDs, it exits `2` and preserves the previous manifest. Use `manifest.enforce: true` or `--strict` to block missing baseline tests.
 - Legacy v1 `allowlist` remains supported.
 
-## Rules (21 Codes)
+## Rules (22 Codes)
 
 Supports JS/TS/JSX/TSX/MJS/CJS, Google Apps Script (`.gs`), and Python (`.py`, `.pyi`). EOL, indentation, and formatting normalization prevents false alarms from `LF <-> CRLF` switches or re-indentation of unchanged lines.
 
@@ -255,6 +282,7 @@ Supports JS/TS/JSX/TSX/MJS/CJS, Google Apps Script (`.gs`), and Python (`.py`, `
 | `LARGE_BINARY_OR_ARCHIVE` | Warn | New archive file or binary exceeding `hygiene.maxBinaryBytes` |
 | `MISSING_BASELINE_TESTS` | Warn | Baseline test IDs did not run (missing/invalid required manifest always blocks) |
 | `STALE_EVIDENCE` | Block | Repository files mutated during gate execution |
+| `EVIDENCE_UNVERIFIABLE` | Warn | Evidence freshness could not be verified (blocks under `--strict`) |
 | `CONFIG_WEAKENED` | Block | Verification scripts or config weakened |
 | `VERDICTGATE_TAMPERED` | Block | Protected VerdictGate files, manifests, hooks, or config modified |
 
@@ -262,10 +290,10 @@ Supports JS/TS/JSX/TSX/MJS/CJS, Google Apps Script (`.gs`), and Python (`.py`, `
 
 - VerdictGate uses a lightweight, zero-dependency structural lexer/extractor — not a full compiler AST (`typescript`, Babel, or Python `ast`). Dynamic helper indirection, metaprogramming, experimental syntax that falls back to `parseConfidence: "heuristic"`, and custom runners without TAP/JUnit output still warrant human review.
 - VerdictGate does not evaluate semantic correctness or visual UI quality (`coverage.semanticCorrectness: "not_evaluated"`).
-- **Planned for `0.4.0`:** F04–F05.
-- **Parked (F07 / N5):** On Windows, grandchild processes that detach via double-fork may survive a gate timeout; Windows Job Object integration remains parked.
+- On Windows, grandchild processes that detach via double-fork may survive a gate timeout; Windows Job Object integration is not yet implemented.
+- Historical baseline tracking for `preExistingWarnings` is not yet computed (`summary.notComputed` explicitly lists `["preExistingWarnings"]`).
 
-See [release notes for 0.3.4](docs/release-v0.3.4.md) and [0.3.3](docs/release-v0.3.3.md).
+See [release notes for 0.3.5](docs/release-v0.3.5.md), [0.3.4](docs/release-v0.3.4.md), and [0.3.3](docs/release-v0.3.3.md).
 
 ## Agent Integration
 
@@ -287,4 +315,4 @@ npm pack --dry-run
 
 `npm test` runs the full Vitest suite and the three Bluff Bench scenarios (Python 3 required). Integration tests invoke `dist/cli.js`.
 
-[Original plan](plan.md) · [MIT License](LICENSE)
+[MIT License](LICENSE)

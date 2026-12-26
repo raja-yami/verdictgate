@@ -42,13 +42,16 @@ export function saveManifest(
   gates: GateResult[],
   path = DEFAULT_MANIFEST_PATH,
 ): TestManifest {
-  const map: Record<string, string[]> = {};
+  const map: Record<string, string[]> = Object.create(null);
+  const seenLower = new Set<string>();
   for (const g of gates) {
     if (g.category !== "test") continue;
-    const key = g.name.trim();
-    if (key in map) {
+    const key = g.name.normalize("NFC").trim();
+    const lower = key.toLowerCase();
+    if (seenLower.has(lower)) {
       throw Error(`Duplicate test gate name "${key}" in manifest`);
     }
+    seenLower.add(lower);
     const ids = [...new Set((g.executedTestIds ?? []).map(redact))].sort();
     map[key] = ids;
   }
@@ -85,17 +88,17 @@ export function evaluateManifest(
   const findings: CheatFinding[] = [];
   const excluded: Array<{ gate: string; reason: string }> = [];
   const scope = opts?.scope ?? "global";
-  const byName = new Map(gates.map((g) => [g.name.trim(), g]));
+  const byName = new Map(gates.map((g) => [g.name.normalize("NFC").trim(), g]));
   const configuredTestNames = opts?.configuredGates?.length
     ? new Set(
         opts.configuredGates
           .filter((g) => g.category === "test")
-          .map((g) => g.name.trim()),
+          .map((g) => g.name.normalize("NFC").trim()),
       )
     : null;
 
   for (const [rawGateName, expectedIds] of Object.entries(manifest.gates)) {
-    const gateName = rawGateName.trim();
+    const gateName = rawGateName.normalize("NFC").trim();
     if (!expectedIds.length) continue;
     if (scope === "selected") {
       if (configuredTestNames && !configuredTestNames.has(gateName)) {

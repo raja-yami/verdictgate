@@ -68,6 +68,10 @@ function validateWaivers(raw: unknown): raw is Waiver[] {
   return true;
 }
 
+export function normalizeGateName(raw: string): string {
+  return raw.normalize("NFC").trim();
+}
+
 function validateGates(raw: unknown): raw is GateConfig[] {
   if (!Array.isArray(raw)) return false;
   const gateKeys = new Set([
@@ -86,15 +90,23 @@ function validateGates(raw: unknown): raw is GateConfig[] {
     if (!g || typeof g !== "object" || Array.isArray(g)) return false;
     const obj = g as Record<string, unknown>;
     if (Object.keys(obj).some((k) => !gateKeys.has(k))) return false;
-    if (typeof obj.name !== "string" || !obj.name.trim()) return false;
-    const trimmedName = obj.name.trim();
-    const prevIdx = seenNames.get(trimmedName);
-    if (prevIdx !== undefined) {
+    if (typeof obj.name !== "string") return false;
+    if (/\p{C}/u.test(obj.name)) {
       throw Error(
-        `Duplicate gate name "${trimmedName}" at gates[${prevIdx}] and gates[${i}]`,
+        `Invalid gate name at gates[${i}]: control or format characters are not allowed`,
       );
     }
-    seenNames.set(trimmedName, i);
+    const normalizedName = normalizeGateName(obj.name);
+    if (!normalizedName) return false;
+    obj.name = normalizedName;
+    const key = normalizedName.toLowerCase();
+    const prevIdx = seenNames.get(key);
+    if (prevIdx !== undefined) {
+      throw Error(
+        `Duplicate gate name "${normalizedName}" at gates[${prevIdx}] and gates[${i}]`,
+      );
+    }
+    seenNames.set(key, i);
     if (typeof obj.cmd !== "string" || !obj.cmd.trim()) return false;
     if (
       typeof obj.category !== "string" ||

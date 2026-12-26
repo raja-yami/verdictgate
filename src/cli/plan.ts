@@ -114,6 +114,19 @@ export type RepoContext = {
   executionSource: string;
 };
 
+export function scopeOf(input: {
+  staged?: boolean;
+  base?: boolean;
+}): "staged" | "base" | "worktree" {
+  return input.staged ? "staged" : input.base ? "base" : "worktree";
+}
+
+export function scopeNameOf(
+  s: "staged" | "base" | "worktree",
+): "staged" | "base" | "working-tree" {
+  return s === "worktree" ? "working-tree" : s;
+}
+
 export function resolveRepoContext(state: CliState): RepoContext {
   const { flags, options, fast } = state;
   const range = scope(
@@ -129,16 +142,11 @@ export function resolveRepoContext(state: CliState): RepoContext {
   );
   const hook =
     !range.treeSha && !range.baseSha && hookChanged(template("pre-commit.sh"));
-  const scopeName = range.treeSha
-    ? "staged"
-    : range.baseSha
-      ? "base"
-      : "working-tree";
-  const scopeVal: "worktree" | "staged" | "base" = range.treeSha
-    ? "staged"
-    : range.baseSha
-      ? "base"
-      : "worktree";
+  const scopeVal = scopeOf({
+    staged: Boolean(range.treeSha),
+    base: Boolean(range.baseSha),
+  });
+  const scopeName = scopeNameOf(scopeVal);
   const executionSource = range.treeSha
     ? "staged-snapshot"
     : range.baseSha && !fast

@@ -32,6 +32,7 @@ const V2_TOP_KEYS = [
   "status",
   "exitCode",
   "evidenceFresh",
+  "evidence",
   "workingTreeClean",
   "executionSource",
   "configSource",
@@ -55,6 +56,7 @@ const V2_SUMMARY_KEYS = [
   "waived",
   "newBlockers",
   "preExistingWarnings",
+  "notComputed",
   "gatesPassed",
   "gatesFailed",
   "testsSkipped",
@@ -69,6 +71,8 @@ const V2_COVERAGE_KEYS = [
   "verifiedPackages",
   "unverifiedPackages",
   "missingRequiredGates",
+  "completeness",
+  "scanner",
   "complete",
   "semanticCorrectness",
 ];
@@ -154,6 +158,33 @@ function assertV2Shape(parsed: Record<string, unknown>, hasNote = false) {
   expect(["PASS", "WARN", "BLOCKED", "ERROR"]).toContain(parsed.status);
   expect([0, 1, 2]).toContain(parsed.exitCode);
   expect(typeof parsed.evidenceFresh).toBe("boolean");
+  const evidence = parsed.evidence as Record<string, unknown>;
+  expect(Object.keys(evidence).sort()).toEqual([
+    "fingerprint",
+    "limits",
+    "method",
+    "reason",
+    "status",
+  ]);
+  expect(["verified", "stale", "unverifiable", "not_applicable"]).toContain(
+    evidence.status,
+  );
+  expect([
+    "worktree-fingerprint",
+    "base-fingerprint",
+    "staged-snapshot",
+    "static-only",
+    "none",
+  ]).toContain(evidence.method);
+  expect(evidence.reason === null || typeof evidence.reason === "string").toBe(
+    true,
+  );
+  expect(
+    evidence.fingerprint === null ||
+      (typeof evidence.fingerprint === "object" &&
+        !Array.isArray(evidence.fingerprint)),
+  ).toBe(true);
+  expect(Array.isArray(evidence.limits)).toBe(true);
   expect(typeof parsed.workingTreeClean).toBe("boolean");
   expect(typeof parsed.executionSource).toBe("string");
   expect(typeof parsed.configSource).toBe("string");
@@ -172,7 +203,11 @@ function assertV2Shape(parsed: Record<string, unknown>, hasNote = false) {
   const summary = parsed.summary as Record<string, unknown>;
   expect(Object.keys(summary).sort()).toEqual([...V2_SUMMARY_KEYS].sort());
   for (const k of V2_SUMMARY_KEYS) {
-    expect(typeof summary[k]).toBe("number");
+    if (k === "notComputed") {
+      expect(summary.notComputed).toEqual(["preExistingWarnings"]);
+    } else {
+      expect(typeof summary[k]).toBe("number");
+    }
   }
 
   const coverage = parsed.coverage as Record<string, unknown>;
@@ -185,6 +220,30 @@ function assertV2Shape(parsed: Record<string, unknown>, hasNote = false) {
   expect(Array.isArray(coverage.verifiedPackages)).toBe(true);
   expect(Array.isArray(coverage.unverifiedPackages)).toBe(true);
   expect(Array.isArray(coverage.missingRequiredGates)).toBe(true);
+  const completeness = coverage.completeness as Record<string, unknown>;
+  expect(Object.keys(completeness).sort()).toEqual([
+    "executedCategories",
+    "incompleteReasons",
+    "optionalNotEvaluated",
+    "requiredCategories",
+    "requiredSource",
+    "rule",
+  ]);
+  expect(completeness.rule).toBe("required-categories-and-scope-v1");
+  expect(["default", "config"]).toContain(completeness.requiredSource);
+  expect(Array.isArray(completeness.requiredCategories)).toBe(true);
+  expect(Array.isArray(completeness.executedCategories)).toBe(true);
+  expect(Array.isArray(completeness.optionalNotEvaluated)).toBe(true);
+  expect(Array.isArray(completeness.incompleteReasons)).toBe(true);
+  const scanner = coverage.scanner as Record<string, unknown>;
+  expect(Object.keys(scanner).sort()).toEqual([
+    "filesScanned",
+    "filesSkipped",
+    "parseConfidence",
+  ]);
+  expect(typeof scanner.filesScanned).toBe("number");
+  expect(typeof scanner.filesSkipped).toBe("number");
+  expect(["structural", "heuristic"]).toContain(scanner.parseConfidence);
   expect(typeof coverage.complete).toBe("boolean");
   expect(coverage.semanticCorrectness).toBe("not_evaluated");
 
@@ -382,4 +441,75 @@ test("contract: JSON v2 shape, error path, and --report-full diffSha256 boundary
   expect(v2ErrData.status).toBe("ERROR");
   expect(v2ErrData.exitCode).toBe(2);
   expect(v2ErrData.diffSha256).toBe("");
+  expect(v2ErrData.evidence.status).toBe("not_applicable");
 }, 30000);
+
+test("contract: Schema v2 covers WARN, --staged, --base, --fast, and empty diff", () => {
+  const r = repo();
+  r.save(
+    "run.cjs",
+    "process.stdout.write('TAP version 13\\nok 1 - alpha\\n1..1\\n');\n",
+  );
+  r.save(
+    ".verdictgate.json",
+    JSON.stringify({
+      gates: [
+        {
+          name: "unit",
+          cmd: "node run.cjs",
+          category: "test",
+          reportFormat: "tap",
+          packages: ["*"],
+        },
+      ],
+    }),
+  );
+  r.save("src.ts", "export const v = 1;\n");
+  r.commit();
+  const baseSha = r.git("rev-parse", "HEAD").trim();
+
+  // Empty diff (--staged clean)
+  const emptyRes = r.cli("check", "--staged", "--json", "--schema", "2");
+  expect(emptyRes.status).toBe(0);
+  const emptyData = JSON.parse(emptyRes.stdout);
+  assertV2Shape(emptyData, Boolean(emptyData.note));
+  expect(emptyData.evidence.status).toBe("not_applicable");
+  expect(emptyData.coverage.evaluated).toEqual([]);
+  expect(emptyData.coverage.complete).toBe(false);
+  expect(emptyData.coverage.completeness.incompleteReasons).toContain(
+    "execution_skipped",
+  );
+
+  // WARN + --fast
+  r.save("src.ts", "export const v = 2;\n// TODO note\n");
+  const fastWarn = r.cli("check", "--fast", "--json", "--schema", "2");
+  expect(fastWarn.status).toBe(0);
+  const fastWarnData = JSON.parse(fastWarn.stdout);
+  assertV2Shape(fastWarnData, Boolean(fastWarnData.note));
+  expect(fastWarnData.status).toBe("WARN");
+  expect(fastWarnData.evidence.status).toBe("not_applicable");
+  expect(fastWarnData.coverage.evaluated).toEqual(["scanner"]);
+  expect(fastWarnData.coverage.complete).toBe(false);
+
+  // --staged PASS
+  r.git("add", "src.ts");
+  const stagedRes = r.cli("check", "--staged", "--json", "--schema", "2");
+  expect(stagedRes.status).toBe(0);
+  const stagedData = JSON.parse(stagedRes.stdout);
+  assertV2Shape(stagedData, Boolean(stagedData.note));
+  expect(stagedData.scope).toBe("staged");
+  expect(stagedData.evidence.status).toBe("verified");
+  expect(stagedData.evidence.method).toBe("staged-snapshot");
+  expect(stagedData.coverage.complete).toBe(true);
+
+  // --base PASS (clean working tree)
+  r.commit();
+  const baseRes = r.cli("check", "--base", baseSha, "--json", "--schema", "2");
+  expect(baseRes.status).toBe(0);
+  const baseData = JSON.parse(baseRes.stdout);
+  assertV2Shape(baseData, Boolean(baseData.note));
+  expect(baseData.scope).toBe("base");
+  expect(baseData.evidence.status).toBe("verified");
+  expect(baseData.evidence.method).toBe("base-fingerprint");
+  expect(baseData.coverage.complete).toBe(true);
+}, 40000);

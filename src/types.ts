@@ -107,6 +107,54 @@ export type GateResult = {
   error?: string;
   summary?: string;
 };
+export type EvidenceStatus =
+  | "verified"
+  | "stale"
+  | "unverifiable"
+  | "not_applicable";
+export type EvidenceMethod =
+  | "worktree-fingerprint"
+  | "base-fingerprint"
+  | "staged-snapshot"
+  | "static-only"
+  | "none";
+export type EvidenceFingerprint = {
+  algorithm: "sha256";
+  before: string | null;
+  after: string | null;
+  entries: number;
+  ignored: number;
+  readFailures: number;
+  gitFailures: number;
+};
+export type EvidenceReport = {
+  status: EvidenceStatus;
+  method: EvidenceMethod;
+  reason: string | null;
+  fingerprint: EvidenceFingerprint | null;
+  limits: string[];
+};
+export type IncompleteReason =
+  | "required_gate_missing"
+  | "package_unverified"
+  | "files_skipped"
+  | "submodules_detected"
+  | "heuristic_parse"
+  | "execution_skipped"
+  | "evidence_unverifiable";
+export type CoverageCompleteness = {
+  rule: "required-categories-and-scope-v1";
+  requiredCategories: Category[];
+  requiredSource: "default" | "config";
+  executedCategories: Category[];
+  optionalNotEvaluated: Category[];
+  incompleteReasons: IncompleteReason[];
+};
+export type CoverageScanner = {
+  filesScanned: number;
+  filesSkipped: number;
+  parseConfidence: "structural" | "heuristic";
+};
 export type PackageCoverage = {
   changedPackages: string[];
   verifiedPackages: string[];

@@ -10,5 +10,6 @@ LICENSE text eol=lf
 *.ts text eol=lf
 *.js text eol=lf
 *.mjs text eol=lf
+*.py text eol=lf
 *.yml text eol=lf
 *.tape text eol=lf

@@ -1,5 +1,8 @@
 name: CI
 on: [push, pull_request]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -12,6 +15,8 @@ jobs:
         include:
           - os: ubuntu-latest
             node-version: 22
+          - os: ubuntu-latest
+            node-version: 24
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:

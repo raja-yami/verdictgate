@@ -66,6 +66,12 @@ const rules = [
     "Repository files changed during gate execution",
     /.*/,
   ),
+  entry(
+    "EVIDENCE_UNVERIFIABLE",
+    "warn",
+    "Evidence freshness could not be verified",
+    /.*/,
+  ),
   entry("CONFIG_WEAKENED", "block", "Verification weakened", configuration),
   entry(
     "VERDICTGATE_TAMPERED",

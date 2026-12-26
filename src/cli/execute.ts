@@ -10,19 +10,31 @@ import {
   saveManifest,
 } from "../gate/manifest";
 import { git, type AddedFileMeta } from "../git/diff-reader";
-import { captureFingerprint } from "../git/freshness";
+import { captureFingerprint, type FingerprintCapture } from "../git/freshness";
 import { computePackageCoverage } from "../git/packages";
 import { detectSubmodules, type Scope } from "../git/scope";
 import {
+  detectNodeModulesMutation,
   findSnapshotDepIssueForDirs,
   type SnapshotDepsState,
 } from "../git/snapshot-deps";
+import { computeCompleteness } from "../reporter/schema-v2";
 import { receipt } from "../reporter/receipt";
 import { redact } from "../reporter/redact";
 import { applyWaivers, scanWithMeta, type FileContext } from "../scanner";
 import { matchGlob } from "../scanner/glob";
 import { registry } from "../scanner/registry";
-import type { CheatFinding, Line, PackageCoverage, Receipt } from "../types";
+import type {
+  Category,
+  CheatFinding,
+  Config,
+  CoverageCompleteness,
+  EvidenceReport,
+  GateResult,
+  Line,
+  PackageCoverage,
+  Receipt,
+} from "../types";
 import { loadCheckSettings, type CliState } from "./plan";
 
 export async function runManifestUpdate(
@@ -36,13 +48,23 @@ export async function runManifestUpdate(
   if (gates.some((g) => g.error?.startsWith("INFRA:")))
     throw Error("Gate infrastructure failure");
   const testGates = gates.filter((g) => g.category === "test");
-  if (
-    !testGates.length ||
-    testGates.some(
-      (g) => g.exit !== 0 || g.error || !g.executedTestIds?.length,
-    )
-  )
-    throw Error("Manifest requires successful test gates with test IDs");
+  if (!testGates.length) {
+    throw Error("Manifest requires at least one test gate");
+  }
+  const failedTestGates = testGates.filter((g) => g.exit !== 0 || g.error);
+  if (failedTestGates.length > 0) {
+    const failedNames = failedTestGates.map((g) => g.name).join(", ");
+    throw Error(
+      `Manifest requires successful test gates; failed gate(s): ${failedNames}`,
+    );
+  }
+  const noIdGates = testGates.filter((g) => !g.executedTestIds?.length);
+  if (noIdGates.length > 0) {
+    const noIdNames = noIdGates.map((g) => g.name).join(", ");
+    throw Error(
+      `Manifest requires test IDs; gate(s) produced no test IDs: ${noIdNames}. Set reportFormat ("tap" or "junit") or run with a structured reporter such as --test-reporter=tap`,
+    );
+  }
   const saved = saveManifest(gates, manifestPath);
   process.stdout.write(
     redact(
@@ -71,91 +93,37 @@ export type SnapshotCheckResult = {
   packageCoverage: PackageCoverage | undefined;
   parseConfidence: "structural" | "heuristic";
   evidenceFresh: boolean;
+  evidence: EvidenceReport;
+  filesScanned: number;
+  filesSkipped: number;
+  executionSkipped: boolean;
+  requiredGatesConfig?: Category[];
+  completeness: CoverageCompleteness;
   submodulesDetected: string[];
   manifestExcluded: string[];
   data: Receipt;
 };
 
-export async function runCheckInSnapshot(
-  input: SnapshotCheckInput,
-): Promise<SnapshotCheckResult> {
-  const {
-    state,
-    range,
-    submodules,
-    snapshotDeps,
-    emptyDiff,
-    hook,
-    sets,
-    skipped,
-    changed,
-    changedFiles,
-    fileContexts,
-    addedFileMeta,
-  } = input;
-  const { flags, options, mode, fast } = state;
-  const {
-    unsafe,
-    configSource,
-    settings,
-    manifestPath,
-    protectedManifests,
-    required,
-    canonical,
-  } = loadCheckSettings(sets, options.get("--config"), flags);
+type ScanStageResult = {
+  findings: CheatFinding[];
+  parseConfidence: "structural" | "heuristic";
+  filesScanned: number;
+};
 
-  // Read before starting any gate, from the same snapshot as the configuration.
-  let manifest: ReturnType<typeof loadManifest>;
-  if (
-    required ||
-    (!emptyDiff && !fast && !unsafe && existsSync(manifestPath))
-  ) {
-    try {
-      manifest = loadManifest(manifestPath);
-    } catch (error) {
-      // An invalid edit must still reach the protected-path finding.
-      if (
-        !required &&
-        !changedFiles.some(
-          (file) => canonical(file) === canonical(manifestPath),
-        )
-      )
-        throw error;
-    }
-  }
-  const missingManifest: CheatFinding[] =
-    required && !manifest
-      ? [
-          {
-            file: manifestPath,
-            line: 1,
-            rule: "MISSING_BASELINE_TESTS",
-            severity: "block",
-            message: "Baseline manifest is missing, unreadable or invalid",
-          },
-        ]
-      : [];
-  if (emptyDiff) {
-    const note = range.treeSha
-      ? "No staged changes"
-      : "No changes against base";
-    return {
-      configSource,
-      packageCoverage: undefined,
-      parseConfidence: "structural",
-      evidenceFresh: true,
-      submodulesDetected: range.baseSha
-        ? detectSubmodules(git("ls-tree", "-rz", range.headSha!))
-        : submodules,
-      manifestExcluded: [],
-      data: receipt(mode, missingManifest, [], flags.has("--strict"), note, 0),
-    };
-  }
+function scanStage(
+  input: SnapshotCheckInput,
+  settings: Config,
+  protectedManifests: Set<string>,
+  canonical: (name: string) => string,
+): ScanStageResult {
+  const { sets, skipped, changedFiles, fileContexts, addedFileMeta, hook } =
+    input;
   for (let i = skipped.length - 1; i >= 0; i--)
     if (settings.allowlist.some((p) => matchGlob(p, skipped[i])))
       skipped.splice(i, 1);
   let parseConfidence: "structural" | "heuristic" = "structural";
-  let findings = sets.flatMap((rows) => {
+  const scannedFiles = new Set<string>();
+  const findings = sets.flatMap((rows) => {
     const fresh = new Set<string>();
     for (const [file, name] of [
       [".agents/skills/verdictgate/SKILL.md", "SKILL.md"],
@@ -172,8 +140,14 @@ export async function runCheckInSnapshot(
       )
         fresh.add(file);
     }
+    const filteredRows = rows.filter((r) => !fresh.has(r.file));
+    for (const row of filteredRows) {
+      if (!settings.allowlist.some((p) => matchGlob(p, row.file))) {
+        scannedFiles.add(row.file);
+      }
+    }
     const res = scanWithMeta(
-      rows.filter((r) => !fresh.has(r.file)),
+      filteredRows,
       settings.allowlist,
       settings.allowedLintDisables,
       { fileContexts, rules: settings.rules },
@@ -225,7 +199,28 @@ export async function runCheckInSnapshot(
       rule: "VERDICTGATE_TAMPERED",
       severity: registry.VERDICTGATE_TAMPERED.severity,
     });
+  return { findings, parseConfidence, filesScanned: scannedFiles.size };
+}
 
+type GateStageResult = {
+  excludedByPath: Map<string, string>;
+  shouldRunGates: boolean;
+  gates: GateResult[];
+  beforeFp: FingerprintCapture | null;
+  afterFp: FingerprintCapture | null;
+  mutatedNodeModules: string[];
+  missingTestGate: boolean;
+  findings: CheatFinding[];
+};
+
+async function gateStage(
+  input: SnapshotCheckInput,
+  settings: Config,
+  fast: boolean,
+  unsafe: boolean,
+  strict: boolean,
+): Promise<GateStageResult> {
+  const { range, snapshotDeps, changed, changedFiles } = input;
   // Evidence Freshness Guard: ignore ephemeral runtime caches & configured reportPath outputs.
   const ignoredReportPaths = (settings.gates ?? [])
     .filter((g) => g.reportPath)
@@ -246,12 +241,12 @@ export async function runCheckInSnapshot(
   const beforeFp =
     shouldRunGates && !range.treeSha
       ? captureFingerprint(ignoredReportPaths)
-      : "";
+      : null;
   const gates = shouldRunGates
     ? await execute(
         settings,
         changed,
-        flags.has("--strict"),
+        strict,
         changedFiles,
         process.cwd(),
         { snapshotMode: Boolean(range.treeSha) },
@@ -260,70 +255,368 @@ export async function runCheckInSnapshot(
   const afterFp =
     shouldRunGates && !range.treeSha
       ? captureFingerprint(ignoredReportPaths)
-      : "";
-  const evidenceFresh =
-    !shouldRunGates || !!range.treeSha || beforeFp === afterFp;
-  if (!evidenceFresh) {
-    findings.push({
-      file: ".",
-      line: 1,
-      rule: "STALE_EVIDENCE",
-      severity: "block",
-      message: "Repository files changed during gate execution",
-    });
+      : null;
+  const mutatedNodeModules =
+    shouldRunGates && range.treeSha
+      ? detectNodeModulesMutation(snapshotDeps)
+      : [];
+  const missingTestGate =
+    !fast && !unsafe && !gates.some((g) => g.category === "test");
+  const findings: CheatFinding[] = missingTestGate
+    ? [{ file: ".", line: 1, severity: "warn", rule: "NO_TEST_GATE" }]
+    : [];
+  return {
+    excludedByPath,
+    shouldRunGates,
+    gates,
+    beforeFp,
+    afterFp,
+    mutatedNodeModules,
+    missingTestGate,
+    findings,
+  };
+}
+
+type EvidenceStageResult = {
+  evidenceFresh: boolean;
+  evidence: EvidenceReport;
+  mutationError: string | null;
+  findings: CheatFinding[];
+};
+
+function evidenceStage(
+  range: Scope,
+  gateRes: GateStageResult,
+  snapshotDeps: SnapshotDepsState | undefined,
+  unsafe: boolean,
+): EvidenceStageResult {
+  if (!gateRes.shouldRunGates) {
+    return {
+      evidenceFresh: true,
+      evidence: {
+        status: "not_applicable",
+        method: "static-only",
+        reason: unsafe
+          ? "Changed config ignored; gate execution skipped"
+          : "Static scan only; no gates executed",
+        fingerprint: null,
+        limits: [],
+      },
+      mutationError: null,
+      findings: [],
+    };
+  }
+  if (range.treeSha) {
+    const limits = [...(snapshotDeps?.limits ?? [])];
+    if (gateRes.mutatedNodeModules.length > 0) {
+      const mutationError = `INFRA: Source node_modules mutated during --staged gate execution (${gateRes.mutatedNodeModules.join(", ")})`;
+      return {
+        evidenceFresh: false,
+        evidence: {
+          status: "stale",
+          method: "staged-snapshot",
+          reason: mutationError,
+          fingerprint: null,
+          limits,
+        },
+        mutationError,
+        findings: [],
+      };
+    }
+    return {
+      evidenceFresh: true,
+      evidence: {
+        status: "verified",
+        method: "staged-snapshot",
+        reason: null,
+        fingerprint: null,
+        limits,
+      },
+      mutationError: null,
+      findings: [],
+    };
   }
 
-  const missing =
-    !fast && !unsafe && !gates.some((g) => g.category === "test");
-  if (missing)
-    findings.push({
-      file: ".",
-      line: 1,
-      severity: "warn",
-      rule: "NO_TEST_GATE",
-    });
-  let packageCoverage: PackageCoverage | undefined;
+  const before = gateRes.beforeFp!;
+  const after = gateRes.afterFp!;
+  const method = range.baseSha ? "base-fingerprint" : "worktree-fingerprint";
+  const fingerprint = {
+    algorithm: "sha256" as const,
+    before: before.digest,
+    after: after.digest,
+    entries: Math.max(before.entries, after.entries),
+    ignored: Math.max(before.ignored, after.ignored),
+    readFailures: before.readFailures + after.readFailures,
+    gitFailures: before.gitFailures + after.gitFailures,
+  };
+  if (!before.ok || !after.ok) {
+    const reason =
+      before.reason ?? after.reason ?? "Evidence freshness check failed";
+    return {
+      evidenceFresh: false,
+      evidence: {
+        status: "unverifiable",
+        method,
+        reason,
+        fingerprint,
+        limits: [],
+      },
+      mutationError: null,
+      findings: [
+        {
+          file: ".",
+          line: 1,
+          rule: "EVIDENCE_UNVERIFIABLE",
+          severity: "warn",
+          message: reason,
+        },
+      ],
+    };
+  }
+  if (before.digest !== after.digest) {
+    const reason = "Repository files changed during gate execution";
+    return {
+      evidenceFresh: false,
+      evidence: {
+        status: "stale",
+        method,
+        reason,
+        fingerprint,
+        limits: [],
+      },
+      mutationError: null,
+      findings: [
+        {
+          file: ".",
+          line: 1,
+          rule: "STALE_EVIDENCE",
+          severity: "block",
+          message: reason,
+        },
+      ],
+    };
+  }
+  return {
+    evidenceFresh: true,
+    evidence: {
+      status: "verified",
+      method,
+      reason: null,
+      fingerprint,
+      limits: [],
+    },
+    mutationError: null,
+    findings: [],
+  };
+}
+
+type ManifestStageResult = {
+  packageCoverage: PackageCoverage | undefined;
+  manifestExcluded: string[];
+  manifestExcludeNote: string | null;
+  findings: CheatFinding[];
+};
+
+function manifestStage(
+  changedFiles: string[],
+  settings: Config,
+  gateRes: GateStageResult,
+  manifest: ReturnType<typeof loadManifest>,
+  strict: boolean,
+  fast: boolean,
+  unsafe: boolean,
+): ManifestStageResult {
+  if (fast || unsafe) {
+    return {
+      packageCoverage: undefined,
+      manifestExcluded: [],
+      manifestExcludeNote: null,
+      findings: [],
+    };
+  }
+  const findings: CheatFinding[] = [];
+  const cov = computePackageCoverage(
+    changedFiles,
+    process.cwd(),
+    settings,
+    gateRes.gates,
+    gateRes.missingTestGate,
+  );
+  findings.push(...cov.findings);
   let manifestExcluded: string[] = [];
   let manifestExcludeNote: string | null = null;
-  if (!fast && !unsafe) {
-    const cov = computePackageCoverage(
-      changedFiles,
-      process.cwd(),
-      settings,
-      gates,
-      missing,
+  if (manifest) {
+    const manifestEval = evaluateManifest(
+      manifest,
+      gateRes.gates,
+      strict || settings.manifest?.enforce === true,
+      {
+        scope: settings.manifest?.scope ?? "global",
+        configuredGates: settings.gates,
+        excludedGates: gateRes.excludedByPath,
+      },
     );
-    packageCoverage = cov.coverage;
-    findings.push(...cov.findings);
-    if (manifest) {
-      const manifestEval = evaluateManifest(
-        manifest,
-        gates,
-        flags.has("--strict") || settings.manifest?.enforce === true,
-        {
-          scope: settings.manifest?.scope ?? "global",
-          configuredGates: settings.gates,
-          excludedGates: excludedByPath,
-        },
+    findings.push(...manifestEval.findings);
+    if (manifestEval.excluded.length > 0) {
+      manifestExcluded = manifestEval.excluded.map(
+        (e) => `manifest-gate:${e.gate} (${e.reason})`,
       );
-      findings.push(...manifestEval.findings);
-      if (manifestEval.excluded.length > 0) {
-        manifestExcluded = manifestEval.excluded.map(
-          (e) => `manifest-gate:${e.gate} (${e.reason})`,
-        );
-        manifestExcludeNote = `Manifest scope=selected excluded ${manifestEval.excluded.length} gate(s) outside active paths: ${manifestEval.excluded.map((e) => e.gate).join(", ")}`;
-      }
+      manifestExcludeNote = `Manifest scope=selected excluded ${manifestEval.excluded.length} gate(s) outside active paths: ${manifestEval.excluded.map((e) => e.gate).join(", ")}`;
     }
   }
-  findings = applyWaivers(findings, settings.waivers);
+  return {
+    packageCoverage: cov.coverage,
+    manifestExcluded,
+    manifestExcludeNote,
+    findings,
+  };
+}
+
+export async function runCheckInSnapshot(
+  input: SnapshotCheckInput,
+): Promise<SnapshotCheckResult> {
+  const { state, range, submodules, emptyDiff, sets, skipped, changedFiles } =
+    input;
+  const { flags, options, mode, fast } = state;
+  const strict = flags.has("--strict");
+  const {
+    unsafe,
+    configSource,
+    settings,
+    manifestPath,
+    protectedManifests,
+    required,
+    canonical,
+  } = loadCheckSettings(sets, options.get("--config"), flags);
+
+  // Read before starting any gate, from the same snapshot as the configuration.
+  let manifest: ReturnType<typeof loadManifest>;
+  if (
+    required ||
+    (!emptyDiff && !fast && !unsafe && existsSync(manifestPath))
+  ) {
+    try {
+      manifest = loadManifest(manifestPath);
+    } catch (error) {
+      // An invalid edit must still reach the protected-path finding.
+      if (
+        !required &&
+        !changedFiles.some(
+          (file) => canonical(file) === canonical(manifestPath),
+        )
+      )
+        throw error;
+    }
+  }
+  const missingManifest: CheatFinding[] =
+    required && !manifest
+      ? [
+          {
+            file: manifestPath,
+            line: 1,
+            rule: "MISSING_BASELINE_TESTS",
+            severity: "block",
+            message: "Baseline manifest is missing, unreadable or invalid",
+          },
+        ]
+      : [];
+  if (emptyDiff) {
+    const note = range.treeSha
+      ? "No staged changes"
+      : "No changes against base";
+    const submodulesDetected = range.baseSha
+      ? detectSubmodules(git("ls-tree", "-rz", range.headSha!))
+      : submodules;
+    const { completeness } = computeCompleteness({
+      mode,
+      executionSkipped: true,
+      requiredGatesConfig: settings.requiredGates,
+      executedCategories: [],
+      missingRequiredGates: [],
+      unverifiedPackages: [],
+      filesSkipped: 0,
+      submodulesDetected,
+      parseConfidence: "structural",
+      evidenceStatus: "not_applicable",
+    });
+    const data = receipt(mode, missingManifest, [], strict, note, 0);
+    data.strict = strict;
+    if (completeness.incompleteReasons.length > 0) data.incomplete = true;
+    return {
+      configSource,
+      packageCoverage: undefined,
+      parseConfidence: "structural",
+      evidenceFresh: true,
+      evidence: {
+        status: "not_applicable",
+        method: "none",
+        reason: range.treeSha
+          ? "No staged changes; no gates executed"
+          : "No changes against base; no gates executed",
+        fingerprint: null,
+        limits: [],
+      },
+      filesScanned: 0,
+      filesSkipped: 0,
+      executionSkipped: true,
+      requiredGatesConfig: settings.requiredGates,
+      completeness,
+      submodulesDetected,
+      manifestExcluded: [],
+      data,
+    };
+  }
+
+  const scanRes = scanStage(input, settings, protectedManifests, canonical);
+  const gateRes = await gateStage(input, settings, fast, unsafe, strict);
+  const evRes = evidenceStage(range, gateRes, input.snapshotDeps, unsafe);
+  const manRes = manifestStage(
+    changedFiles,
+    settings,
+    gateRes,
+    manifest,
+    strict,
+    fast,
+    unsafe,
+  );
+  const submodulesDetected = range.baseSha
+    ? detectSubmodules(git("ls-tree", "-rz", range.headSha!))
+    : submodules;
+  const executedCategories = [
+    ...new Set(gateRes.gates.map((g) => g.category).filter(Boolean)),
+  ] as Category[];
+  const { completeness, complete } = computeCompleteness({
+    mode,
+    executionSkipped: !gateRes.shouldRunGates,
+    requiredGatesConfig: settings.requiredGates,
+    executedCategories,
+    missingRequiredGates: manRes.packageCoverage?.missingRequiredGates ?? [],
+    unverifiedPackages: manRes.packageCoverage?.unverifiedPackages ?? [],
+    filesSkipped: skipped.length,
+    submodulesDetected,
+    parseConfidence: scanRes.parseConfidence,
+    evidenceStatus: evRes.evidence.status,
+  });
+
+  let findings = applyWaivers(
+    [
+      ...scanRes.findings,
+      ...evRes.findings,
+      ...gateRes.findings,
+      ...manRes.findings,
+    ],
+    settings.waivers,
+  );
   findings.push(...missingManifest);
+
   const note =
     [
+      evRes.mutationError,
       unsafe
         ? "Changed config ignored. Execution skipped."
         : fast
           ? "Static scan only"
-          : missing
+          : gateRes.missingTestGate
             ? "No test command detected"
             : null,
       skipped.length
@@ -332,38 +625,43 @@ export async function runCheckInSnapshot(
           "): " +
           skipped[0]
         : null,
-      manifestExcludeNote,
+      manRes.manifestExcludeNote,
     ]
       .filter(Boolean)
       .join(". ") || undefined;
 
-  const totalSkippedTests = gates.reduce(
+  const totalSkippedTests = gateRes.gates.reduce(
     (sum, g) => sum + (g.testsSkipped ?? 0),
     0,
   );
   const data = receipt(
     mode,
     findings,
-    gates,
-    flags.has("--strict"),
+    gateRes.gates,
+    strict,
     note,
     skipped.length,
+    Boolean(evRes.mutationError),
   );
   const reportPath = options.get("--report-full");
-  data.strict = flags.has("--strict");
-  if (packageCoverage && !packageCoverage.complete) data.incomplete = true;
+  data.strict = strict;
+  if (!complete) data.incomplete = true;
   if (totalSkippedTests > 0) data.skipped = totalSkippedTests;
   if (reportPath) data.report = basename(reportPath);
 
   return {
     configSource,
-    packageCoverage,
-    parseConfidence,
-    evidenceFresh,
-    submodulesDetected: range.baseSha
-      ? detectSubmodules(git("ls-tree", "-rz", range.headSha!))
-      : submodules,
-    manifestExcluded,
+    packageCoverage: manRes.packageCoverage,
+    parseConfidence: scanRes.parseConfidence,
+    evidenceFresh: evRes.evidenceFresh,
+    evidence: evRes.evidence,
+    filesScanned: scanRes.filesScanned,
+    filesSkipped: skipped.length,
+    executionSkipped: !gateRes.shouldRunGates,
+    requiredGatesConfig: settings.requiredGates,
+    completeness,
+    submodulesDetected,
+    manifestExcluded: manRes.manifestExcluded,
     data,
   };
 }

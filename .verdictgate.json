@@ -1,5 +1,5 @@
 {
   "allowlist": ["tests/fixtures/**", "bench/**"],
-  "timeoutMs": 180000,
+  "timeoutMs": 300000,
   "testCommand": "npm test"
 }

@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -24,13 +24,48 @@ function isBareSpecifier(spec: string): boolean {
   return !/^(?:\.{1,2}(?:[\\/]|$)|[\\/]|[a-zA-Z]:|file:)/.test(spec);
 }
 
-function detectSnapshotMissingDep(output: string): string | null {
-  const pkgMatch = /Cannot find package ['"]([^'"]+)['"]/i.exec(output);
-  if (pkgMatch?.[1]) return pkgMatch[1];
-  const modMatch = /Cannot find module ['"]([^'"]+)['"]/i.exec(output);
-  if (modMatch?.[1] && isBareSpecifier(modMatch[1])) return modMatch[1];
-  const viteMatch = /Failed to resolve import ['"]([^'"]+)['"]/i.exec(output);
-  if (viteMatch?.[1] && isBareSpecifier(viteMatch[1])) return viteMatch[1];
+export function detectSnapshotMissingDep(output: string): string | null {
+  const hasEsmCode = /\bERR_MODULE_NOT_FOUND\b/.test(output);
+  const hasCjsContext =
+    /Require stack:|code:\s*['"]MODULE_NOT_FOUND['"]|at Module\._resolveFilename|node:internal\/modules\/cjs\/loader/.test(
+      output,
+    );
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/^#\s*/, "");
+    if (!line) continue;
+    if (
+      /^(?:AssertionError|ERR_ASSERTION|actual:|expected:|Expected:|Received:)/.test(
+        line,
+      )
+    ) {
+      continue;
+    }
+    const esmImportedFrom =
+      /^(?:Error\s+\[ERR_MODULE_NOT_FOUND\]:\s*|error:\s*['"]?|message:\s*['"]?)?Cannot find (?:package|module) ['"]([^'"]+)['"] imported from\b/.exec(
+        line,
+      );
+    if (esmImportedFrom?.[1] && isBareSpecifier(esmImportedFrom[1])) {
+      return esmImportedFrom[1];
+    }
+    if (hasEsmCode) {
+      const esmLine =
+        /^(?:Error(?:\s+\[ERR_MODULE_NOT_FOUND\])?:\s*|error:\s*['"]?|message:\s*['"]?)Cannot find (?:package|module) ['"]([^'"]+)['"]/.exec(
+          line,
+        );
+      if (esmLine?.[1] && isBareSpecifier(esmLine[1])) return esmLine[1];
+    }
+    if (hasCjsContext) {
+      const cjsLine = /^Error:\s*Cannot find module ['"]([^'"]+)['"]/.exec(
+        line,
+      );
+      if (cjsLine?.[1] && isBareSpecifier(cjsLine[1])) return cjsLine[1];
+    }
+    const viteLine =
+      /^(?:Error:\s*)?Failed to resolve import ['"]([^'"]+)['"] from ['"]/.exec(
+        line,
+      );
+    if (viteLine?.[1] && isBareSpecifier(viteLine[1])) return viteLine[1];
+  }
   return null;
 }
 
@@ -69,6 +104,39 @@ function reportSignature(fullPath: string): {
   }
 }
 
+const activeGateKillers = new Set<() => void>();
+
+function killProcessTree(child: ChildProcess): void {
+  if (!child.pid) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+      timeout: 3000,
+      windowsHide: true,
+    });
+  } else {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already exited
+      }
+    }
+  }
+}
+
+export function killActiveGates(): void {
+  for (const killer of [...activeGateKillers]) {
+    try {
+      killer();
+    } catch {
+      // best-effort cleanup on signal
+    }
+  }
+  activeGateKillers.clear();
+}
+
 export function run(
   name: string,
   cmd: string,
@@ -98,6 +166,8 @@ export function run(
       stdio: ["pipe", "pipe", "pipe"],
       env: buildChildEnv(opts?.cwd),
     });
+    const killer = () => killProcessTree(child);
+    activeGateKillers.add(killer);
     child.stdin.on("error", (err) => {
       if ((err as NodeJS.ErrnoException).code !== "EPIPE") reject(err);
     });
@@ -114,6 +184,7 @@ export function run(
     const finishTimeout = () => {
       if (settled) return;
       settled = true;
+      activeGateKillers.delete(killer);
       resolveRun({
         name,
         category,
@@ -125,24 +196,8 @@ export function run(
     };
     const timer = setTimeout(() => {
       timed = true;
-      if (child.pid) {
-        if (win) {
-          spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-            timeout: 3000,
-            windowsHide: true,
-          });
-        } else {
-          try {
-            process.kill(-child.pid, "SIGKILL");
-          } catch {
-            try {
-              child.kill("SIGKILL");
-            } catch {
-              // already exited
-            }
-          }
-        }
-      }
+      killProcessTree(child);
+      activeGateKillers.delete(killer);
       child.stdout.destroy();
       child.stderr.destroy();
       // Wait briefly for the process tree to reap before resolving so grandchildren cannot outlive timeout.
@@ -154,11 +209,13 @@ export function run(
     }, timeout);
     child.on("error", (e) => {
       clearTimeout(timer);
+      activeGateKillers.delete(killer);
       reject(e);
     });
     child.on("close", (exit) => {
       try {
         clearTimeout(timer);
+        activeGateKillers.delete(killer);
         if (timed) return;
         const {
           log,

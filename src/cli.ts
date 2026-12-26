@@ -1,6 +1,11 @@
 import { init, template } from "./adapters";
 import { runCheckInSnapshot, runManifestUpdate } from "./cli/execute";
-import { emitErrorReport, emitReport, writeAuditReport } from "./cli/output";
+import {
+  emitErrorReport,
+  emitReport,
+  validateReportFullPath,
+  writeAuditReport,
+} from "./cli/output";
 import {
   createInitialCliState,
   helpText,
@@ -8,6 +13,7 @@ import {
   resolveRepoContext,
   validateCommandArgs,
 } from "./cli/plan";
+import { killActiveGates } from "./gate/runner";
 import { changes, git } from "./git/diff-reader";
 import { snapshot } from "./git/scope";
 import { redact } from "./reporter/redact";
@@ -29,6 +35,7 @@ async function main() {
     return;
   }
   validateCommandArgs(state);
+  validateReportFullPath(state.options.get("--report-full"));
   if (state.command === "manifest") {
     await runManifestUpdate(state.options);
     return;
@@ -67,6 +74,18 @@ async function main() {
     !changedFiles.length &&
     !sets.length;
 
+  const onSigInt = () => {
+    killActiveGates();
+    process.exit(130);
+  };
+  const onSigTerm = () => {
+    killActiveGates();
+    process.exit(143);
+  };
+  if (!ctx.range.treeSha) {
+    process.on("SIGINT", onSigInt);
+    process.on("SIGTERM", onSigTerm);
+  }
   const result = await snapshot(ctx.range.treeSha, (submodules, snapshotDeps) =>
     runCheckInSnapshot({
       state,
@@ -82,7 +101,12 @@ async function main() {
       fileContexts,
       addedFileMeta,
     }),
-  );
+  ).finally(() => {
+    if (!ctx.range.treeSha) {
+      process.off("SIGINT", onSigInt);
+      process.off("SIGTERM", onSigTerm);
+    }
+  });
 
   const coverageSkipped = [...skipped, ...result.manifestExcluded];
   const v2Opts: SchemaV2Options = {
@@ -91,6 +115,7 @@ async function main() {
     head,
     strict: state.flags.has("--strict"),
     evidenceFresh: result.evidenceFresh,
+    evidence: result.evidence,
     diffSha256,
     workingTreeClean: ctx.workingTreeClean,
     executionSource: ctx.executionSource,
@@ -99,6 +124,11 @@ async function main() {
     headSha: ctx.range.headSha ?? null,
     treeSha: ctx.range.treeSha ?? null,
     skipped: coverageSkipped,
+    filesScanned: result.filesScanned,
+    filesSkipped: result.filesSkipped,
+    executionSkipped: result.executionSkipped,
+    requiredGatesConfig: result.requiredGatesConfig,
+    completeness: result.completeness,
     submodulesDetected: result.submodulesDetected,
     parseConfidence: result.parseConfidence,
     packageCoverage: result.packageCoverage,

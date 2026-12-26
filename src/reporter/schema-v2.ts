@@ -1,11 +1,15 @@
 import { createHash } from "node:crypto";
 import type {
+  Category,
   CheatFinding,
-  ExitCode,
+  CoverageCompleteness,
+  EvidenceReport,
+  EvidenceStatus,
+  IncompleteReason,
   PackageCoverage,
   Receipt,
 } from "../types";
-import { ordered } from "./receipt";
+import { ordered, exitCodeOf } from "./receipt";
 import { sanitize } from "./redact";
 
 export type SchemaV2Options = {
@@ -14,6 +18,7 @@ export type SchemaV2Options = {
   head?: string;
   strict: boolean;
   evidenceFresh: boolean;
+  evidence?: EvidenceReport;
   diffSha256: string;
   workingTreeClean: boolean;
   executionSource: string;
@@ -22,10 +27,87 @@ export type SchemaV2Options = {
   headSha: string | null;
   treeSha: string | null;
   skipped: string[];
+  filesScanned?: number;
+  filesSkipped?: number;
+  executionSkipped?: boolean;
+  requiredGatesConfig?: Category[];
+  completeness?: CoverageCompleteness;
   submodulesDetected?: string[];
   parseConfidence?: "structural" | "heuristic";
   packageCoverage?: PackageCoverage;
 };
+
+export type ComputeCompletenessInput = {
+  mode: Receipt["mode"];
+  executionSkipped: boolean;
+  requiredGatesConfig?: Category[];
+  executedCategories: Category[];
+  missingRequiredGates: Category[];
+  unverifiedPackages: string[];
+  filesSkipped: number;
+  submodulesDetected: string[];
+  parseConfidence: "structural" | "heuristic";
+  evidenceStatus: EvidenceStatus;
+};
+
+export function computeCompleteness(
+  input: ComputeCompletenessInput,
+): { completeness: CoverageCompleteness; complete: boolean } {
+  const requiredSource: "default" | "config" =
+    input.requiredGatesConfig && input.requiredGatesConfig.length > 0
+      ? "config"
+      : "default";
+  const requiredCategories: Category[] =
+    requiredSource === "config"
+      ? [...new Set(input.requiredGatesConfig!)]
+      : ["test"];
+  const executedCategories = [...new Set(input.executedCategories)];
+  const executedSet = new Set(executedCategories);
+  const requiredSet = new Set(requiredCategories);
+  const optionalNotEvaluated = (
+    ["lint", "typecheck", "test"] as Category[]
+  ).filter((c) => !executedSet.has(c) && !requiredSet.has(c));
+
+  const incompleteReasons: IncompleteReason[] = [];
+  const execSkipped = input.mode !== "full" || input.executionSkipped;
+  if (execSkipped) {
+    incompleteReasons.push("execution_skipped");
+  } else {
+    if (
+      input.missingRequiredGates.length > 0 ||
+      requiredCategories.some((c) => !executedSet.has(c))
+    ) {
+      incompleteReasons.push("required_gate_missing");
+    }
+    if (input.unverifiedPackages.length > 0) {
+      incompleteReasons.push("package_unverified");
+    }
+  }
+  if (input.filesSkipped > 0) {
+    incompleteReasons.push("files_skipped");
+  }
+  if (input.submodulesDetected.length > 0) {
+    incompleteReasons.push("submodules_detected");
+  }
+  if (input.parseConfidence === "heuristic") {
+    incompleteReasons.push("heuristic_parse");
+  }
+  if (input.evidenceStatus === "unverifiable") {
+    incompleteReasons.push("evidence_unverifiable");
+  }
+
+  return {
+    completeness: {
+      rule: "required-categories-and-scope-v1",
+      requiredCategories,
+      requiredSource,
+      executedCategories,
+      optionalNotEvaluated,
+      incompleteReasons,
+    },
+    complete: incompleteReasons.length === 0,
+  };
+}
 
 function findingIdOf(f: CheatFinding): string {
   return createHash("sha256")
@@ -40,6 +122,7 @@ function originOf(f: CheatFinding): "new" | "pre_existing" | "env" {
     f.rule === "UNVERIFIED_PACKAGE" ||
     f.rule === "REQUIRED_GATE_MISSING" ||
     f.rule === "STALE_EVIDENCE" ||
+    f.rule === "EVIDENCE_UNVERIFIABLE" ||
     f.rule === "WAIVER_EXPIRED" ||
     f.rule === "MISSING_BASELINE_TESTS"
   ) {
@@ -50,11 +133,10 @@ function originOf(f: CheatFinding): "new" | "pre_existing" | "env" {
 
 export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
   const r = ordered(sanitize(input));
-  const exitCode: ExitCode =
-    r.status === "ERROR" ? 2 : r.status === "BLOCKED" ? 1 : 0;
+  const exitCode = exitCodeOf(r.status);
   const gateCategories = [
     ...new Set(r.gates.map((g) => g.category).filter(Boolean)),
-  ];
+  ] as Category[];
   const notEvaluated = ["lint", "typecheck", "test"].filter(
     (name) => !gateCategories.some((c) => c === name),
   );
@@ -65,14 +147,38 @@ export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
   const newBlockers = r.findings.filter(
     (f) => f.severity === "block" && originOf(f) === "new",
   ).length;
-  const preExistingWarnings = r.findings.filter(
-    (f) => f.severity === "warn" && originOf(f) === "pre_existing",
-  ).length;
+  const preExistingWarnings = 0;
 
   const changedPackages = opts.packageCoverage?.changedPackages ?? [];
   const verifiedPackages = opts.packageCoverage?.verifiedPackages ?? [];
   const unverifiedPackages = opts.packageCoverage?.unverifiedPackages ?? [];
   const missingRequiredGates = opts.packageCoverage?.missingRequiredGates ?? [];
+  const submodulesDetected = opts.submodulesDetected ?? [];
+  const parseConfidence = opts.parseConfidence ?? "structural";
+  const filesScanned = opts.filesScanned ?? 0;
+  const filesSkipped = opts.filesSkipped ?? opts.skipped.length;
+  const evidence: EvidenceReport = opts.evidence ?? {
+    status: opts.evidenceFresh ? "verified" : "unverifiable",
+    method: "none",
+    reason: null,
+    fingerprint: null,
+    limits: [],
+  };
+
+  const completeness =
+    opts.completeness ??
+    computeCompleteness({
+      mode: r.mode,
+      executionSkipped: opts.executionSkipped ?? r.mode !== "full",
+      requiredGatesConfig: opts.requiredGatesConfig,
+      executedCategories: gateCategories,
+      missingRequiredGates,
+      unverifiedPackages,
+      filesSkipped,
+      submodulesDetected,
+      parseConfidence,
+      evidenceStatus: evidence.status,
+    }).completeness;
 
   return sanitize({
     schemaVersion: 2,
@@ -84,6 +190,7 @@ export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
     status: r.status,
     exitCode,
     evidenceFresh: opts.evidenceFresh,
+    evidence,
     workingTreeClean: opts.workingTreeClean,
     executionSource: opts.executionSource,
     configSource: opts.configSource,
@@ -91,7 +198,7 @@ export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
     headSha: opts.headSha,
     treeSha: opts.treeSha,
     diffSha256: opts.diffSha256,
-    parseConfidence: opts.parseConfidence ?? "structural",
+    parseConfidence,
     os: { platform: process.platform, arch: process.arch },
     runtime: process.version,
     summary: {
@@ -100,23 +207,27 @@ export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
       waived: r.summary.waived ?? 0,
       newBlockers,
       preExistingWarnings,
+      notComputed: ["preExistingWarnings"],
       gatesPassed: r.summary.gatesPassed,
       gatesFailed: r.summary.gatesFailed,
       testsSkipped,
     },
     coverage: {
-      evaluated: opts.diffSha256 ? ["scanner", ...gateCategories] : [],
+      evaluated: [...(filesScanned > 0 ? ["scanner"] : []), ...gateCategories],
       notEvaluated,
       skipped: opts.skipped,
-      submodulesDetected: opts.submodulesDetected ?? [],
+      submodulesDetected,
       changedPackages,
       verifiedPackages,
       unverifiedPackages,
       missingRequiredGates,
-      complete: opts.packageCoverage
-        ? opts.packageCoverage.complete
-        : notEvaluated.length === 0 &&
-          (opts.submodulesDetected?.length ?? 0) === 0,
+      completeness,
+      scanner: {
+        filesScanned,
+        filesSkipped,
+        parseConfidence,
+      },
+      complete: completeness.incompleteReasons.length === 0,
       semanticCorrectness: "not_evaluated",
     },
     findings: r.findings.map((f) => ({

@@ -1,13 +1,157 @@
-import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+} from "node:fs";
+import { delimiter, dirname, join, posix, win32 } from "node:path";
 import { tmpdir } from "node:os";
+import { killActiveGates } from "../gate/runner";
 import { git } from "./diff-reader";
 import {
   cleanupSnapshotLinks,
   collectDirtyOutsideIndex,
+  hasRemainingSymlink,
   prepareSnapshotDeps,
+  removeRemainingSymlinksUnder,
   type SnapshotDepsState,
 } from "./snapshot-deps";
+
+export type ValidatedSymlink = {
+  linkPath: string;
+  target: string;
+  resolvedRel: string;
+};
+
+function isAbsoluteSymlinkTarget(target: string): boolean {
+  return (
+    target.startsWith("/") ||
+    target.startsWith("\\") ||
+    /^[a-zA-Z]:/.test(target) ||
+    posix.isAbsolute(target) ||
+    win32.isAbsolute(target)
+  );
+}
+
+export function validateAndParseSnapshotSymlinks(
+  entries: string,
+  readBlob: (sha: string) => string,
+): ValidatedSymlink[] {
+  const byPath = new Map<string, { target: string; rawSha: string }>();
+  for (const rec of entries.split("\0")) {
+    if (!rec.startsWith("120000 ")) continue;
+    const tab = rec.indexOf("\t");
+    if (tab <= 0) continue;
+    const meta = rec.slice(0, tab).split(/\s+/);
+    const sha = meta[1];
+    const linkPath = rec.slice(tab + 1).replaceAll("\\", "/");
+    if (!sha || !linkPath) continue;
+    const target = readBlob(sha);
+    byPath.set(linkPath, { target, rawSha: sha });
+  }
+  if (byPath.size === 0) return [];
+
+  const resolveStep = (linkPath: string, target: string): string => {
+    if (!target || target.includes("\0") || isAbsoluteSymlinkTarget(target)) {
+      throw Error(
+        `Snapshot cannot safely export symlink "${linkPath}": target escapes repository`,
+      );
+    }
+    const dir = posix.dirname(linkPath);
+    const normTarget = target.replaceAll("\\", "/");
+    const joined = dir === "." ? normTarget : dir + "/" + normTarget;
+    const resolved = posix.normalize(joined);
+    if (
+      !resolved ||
+      resolved === "." ||
+      resolved === ".." ||
+      resolved.startsWith("../") ||
+      posix.isAbsolute(resolved)
+    ) {
+      throw Error(
+        `Snapshot cannot safely export symlink "${linkPath}": target escapes repository`,
+      );
+    }
+    return resolved;
+  };
+
+  const validated: ValidatedSymlink[] = [];
+  for (const [linkPath, { target }] of byPath.entries()) {
+    const visited = new Set<string>([linkPath]);
+    let cur = resolveStep(linkPath, target);
+    let depth = 0;
+    while (byPath.has(cur)) {
+      if (visited.has(cur) || ++depth > 16) {
+        throw Error(
+          `Snapshot cannot safely export symlink "${linkPath}": cyclic or overly deep symlink chain`,
+        );
+      }
+      visited.add(cur);
+      cur = resolveStep(cur, byPath.get(cur)!.target);
+    }
+    validated.push({ linkPath, target, resolvedRel: cur });
+  }
+  return validated;
+}
+
+function materializeSnapshotSymlinks(
+  work: string,
+  links: ValidatedSymlink[],
+  createdLinks: string[],
+): void {
+  for (const { linkPath, target, resolvedRel } of links) {
+    const dest = join(work, linkPath);
+    const resolvedAbs = join(work, resolvedRel);
+    mkdirSync(dirname(dest), { recursive: true });
+    try {
+      const st = lstatSync(dest);
+      if (st.isSymbolicLink() || st.isFile()) unlinkSync(dest);
+    } catch {
+      // dest missing
+    }
+    if (process.platform !== "win32") {
+      symlinkSync(target, dest);
+      createdLinks.push(dest);
+      continue;
+    }
+    if (existsSync(resolvedAbs)) {
+      let isDir = false;
+      try {
+        isDir = statSync(resolvedAbs).isDirectory();
+      } catch {
+        isDir = false;
+      }
+      if (isDir) {
+        try {
+          symlinkSync(resolvedAbs, dest, "junction");
+          createdLinks.push(dest);
+        } catch {
+          cpSync(resolvedAbs, dest, { recursive: true });
+        }
+      } else {
+        try {
+          symlinkSync(target, dest, "file");
+          createdLinks.push(dest);
+        } catch {
+          copyFileSync(resolvedAbs, dest);
+        }
+      }
+    } else {
+      try {
+        symlinkSync(target, dest, "file");
+        createdLinks.push(dest);
+      } catch {
+        // dangling internal symlink on unprivileged Windows; leave omitted safely
+      }
+    }
+  }
+}
 
 export function scope(staged: boolean, base?: string, audit = false) {
   if (staged && base) throw Error("--base and --staged are mutually exclusive");
@@ -50,7 +194,47 @@ export async function snapshot<T>(
   const saved = { ...process.env };
   const pathKey =
     Object.keys(saved).find((k) => k.toLowerCase() === "path") ?? "PATH";
+  const createdLinks: string[] = [];
   let depsState: SnapshotDepsState | undefined;
+  let cleaned = false;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try {
+      process.chdir(cwd);
+    } catch {
+      // ignore if original cwd disappeared
+    }
+    cleanupSnapshotLinks(createdLinks);
+    removeRemainingSymlinksUnder(dir);
+    for (const key of ["PWD", "GIT_INDEX_FILE"])
+      if (!(key in saved)) delete process.env[key];
+    if (!(pathKey in saved)) delete process.env[pathKey];
+    Object.assign(process.env, saved);
+    if (hasRemainingSymlink(dir)) {
+      throw Error(
+        `Refusing recursive cleanup: symlink remains under snapshot dir ${dir}`,
+      );
+    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  };
+
+  const makeSignalHandler = (sig: "SIGINT" | "SIGTERM") => () => {
+    killActiveGates();
+    try {
+      cleanup();
+    } finally {
+      process.off("SIGINT", onSigInt);
+      process.off("SIGTERM", onSigTerm);
+      process.exit(sig === "SIGINT" ? 130 : 143);
+    }
+  };
+  const onSigInt = makeSignalHandler("SIGINT");
+  const onSigTerm = makeSignalHandler("SIGTERM");
+  process.on("SIGINT", onSigInt);
+  process.on("SIGTERM", onSigTerm);
+
   try {
     mkdirSync(work);
     // Pin checkout to the same immutable tree even if another process stages files.
@@ -58,15 +242,25 @@ export async function snapshot<T>(
     git("read-tree", tree);
     const entries = git("ls-files", "--stage", "-z");
     if (!entries) throw Error("Empty Git index");
-    if (/(?:^|\0)120000 /.test(entries))
-      throw Error("Snapshot cannot safely export symlinks");
+    const internalSymlinks = validateAndParseSnapshotSymlinks(entries, (sha) =>
+      git("cat-file", "blob", sha),
+    );
     const submodules = detectSubmodules(entries);
     git(
       "checkout-index",
       "--all",
       "--prefix=" + work.replaceAll("\\", "/") + "/",
     );
-    depsState = prepareSnapshotDeps(cwd, work, entries, dirtyOutsideIndex);
+    if (internalSymlinks.length > 0) {
+      materializeSnapshotSymlinks(work, internalSymlinks, createdLinks);
+    }
+    depsState = prepareSnapshotDeps(
+      cwd,
+      work,
+      entries,
+      dirtyOutsideIndex,
+      createdLinks,
+    );
     for (const key of Object.keys(process.env))
       if (/^(GIT_|PYTHONPATH$|NODE_PATH$|INIT_CWD$)/i.test(key))
         delete process.env[key];
@@ -80,13 +274,9 @@ export async function snapshot<T>(
     process.env.PWD = work;
     return await run(submodules, depsState);
   } finally {
-    process.chdir(cwd);
-    if (depsState) cleanupSnapshotLinks(depsState.createdLinks);
-    for (const key of ["PWD", "GIT_INDEX_FILE"])
-      if (!(key in saved)) delete process.env[key];
-    if (!(pathKey in saved)) delete process.env[pathKey];
-    Object.assign(process.env, saved);
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    process.off("SIGINT", onSigInt);
+    process.off("SIGTERM", onSigTerm);
+    cleanup();
   }
 }
 
