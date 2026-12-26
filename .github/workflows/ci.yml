@@ -7,15 +7,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Both Intel attempts for run 11 were cancelled before checkout.
         os: [ubuntu-latest, windows-latest, macos-15]
+        node-version: [20]
+        include:
+          - os: ubuntu-latest
+            node-version: 22
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: ${{ matrix.node-version }}
           cache: npm
       - uses: actions/setup-python@v5
         with:
@@ -25,3 +28,4 @@ jobs:
       - run: node dist/cli.js --help
       - run: npm run typecheck
       - run: npm test
+      - run: npm pack --dry-run

@@ -1,0 +1,20 @@
+# VerdictGate 0.3.3
+
+Rilis patch ini menjaga 0 dependensi runtime, eksekusi 100% lokal/offline, akhir baris LF murni pada paket dan template, kontrak JSON v1 `<= 768` byte UTF-8 termasuk trailing LF, serta kompatibilitas penuh Schema v2.
+
+## Ringkasan perubahan
+
+- **F01 — Validasi keunikan nama gate (`src/config.ts`, `src/gate/manifest.ts`).** Duplikasi `gate.name.trim()` kini ditolak saat memuat konfigurasi sebelum `check` maupun `manifest update` dijalankan, keluar dengan `ERROR` (exit 2), menyebut nama duplikat beserta kedua indeks yang bentrok di `gates[]`, dan membiarkan file manifest lama tetap utuh. `saveManifest` juga menolak duplikasi secara defensif sebelum menulis file.
+- **F02 — Kesiapan dependensi & diagnostik snapshot `--staged` / hook (`src/git/snapshot-deps.ts`, `src/git/scope.ts`, `src/gate/runner.ts`, `templates/pre-commit.sh`).** Sebelum mengekspor snapshot `--staged` pada proyek Node, VerdictGate membandingkan hash lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`) dan bagian dependensi `package.json` antara index dan working tree. Jika cocok, `node_modules` lokal tersedia, dan tidak ada tautan workspace lokal yang kotor di luar index, `node_modules` ditautkan sementara (memakai `junction` di Windows tanpa hak administrator) lalu dilepas sebelum direktori sementara dihapus. Jika prasyarat tidak terpenuhi (lockfile berbeda, dependensi berubah, `node_modules` absen, atau runner/paket eksternal tidak ditemukan saat eksekusi snapshot), pemeriksaan berhenti dengan diagnostik `ERROR` (exit 2) tanpa pernah menjalankan instalasi jaringan otomatis. Kegagalan impor relatif aplikasi (mis. `./missing.mjs`) tetap diklasifikasikan sebagai `BLOCKED` (exit 1). Hook `pre-commit.sh` memprioritaskan `node_modules/.bin/verdictgate`, lalu `PATH`, lalu `npx --offline`.
+- **F03 — Kebijakan cakupan manifest monorepo (`src/types.ts`, `src/config.ts`, `src/gate/index.ts`, `src/gate/manifest.ts`).** Cakupan `"global"` tetap menjadi default kompatibel. Opsi baru `manifest.scope: "selected"` mengecualikan gate baseline yang masih terdaftar di `gates[]` tetapi berada di luar filter `paths` aktif tanpa memicu `MISSING_BASELINE_TESTS`, sambil mencatat alasan eksklusi secara eksplisit di `coverage.skipped` dan `note`. Dua pelanggaran nyata tetap terdeteksi pada mode `"selected"`: gate baseline yang dihapus dari `gates[]` dan ID tes yang hilang dari gate aktif yang dijalankan.
+- **F06 — Sinkronisasi contoh `README.md` & batas `diffSha256`.** Contoh konfigurasi monorepo di `README.md` kini menyertakan gate `web:typecheck` agar selaras dengan `requiredGates: ["typecheck", "test"]`, serta menyertakan dan mendokumentasikan `manifest.scope`. Dokumentasi `--report-full` diperjelas bahwa jaminan kesamaan `diffSha256` antara stdout dan berkas laporan berlaku untuk Schema v2 (sedangkan Schema v1 ringkas sengaja tidak menyertakan `diffSha256` pada stdout demi anggaran 768 byte). Dijaga oleh tes ekstraksi otomatis di `tests/v0.3.3-readme-and-consumer.test.ts`.
+- **F08 — Modularisasi `src/cli.ts`, contract test, uji tarball konsumen & matriks CI.** Koordinasi CLI dipecah bersih ke `src/cli/plan.ts`, `src/cli/execute.ts`, dan `src/cli/output.ts` dengan entrypoint tipis `src/cli.ts` setelah kontrak JSON v1/v2 dibekukan di `tests/v0.3.3-contracts.test.ts`. Ditambahkan uji instalasi tarball konsumen offline nyata (`.tgz`, 0 dependensi runtime, `init --all --hook` idempoten, `--staged` dan hook pre-commit) serta pembaruan `.github/workflows/ci.yml` (Ubuntu, Windows, macOS pada Node 20, ditambah Ubuntu Node 22 dan `npm pack --dry-run`).
+
+## Di luar cakupan
+
+- **F04 & F05** dijadwalkan untuk fase `v0.4.0` (bersama rencana integrasi opsional AI/Nebius).
+- **F07 (Windows Job Object / N5)** tetap diparkir; proses turunan yang melepaskan diri melalui double-fork di Windows belum dijamin berhenti seluruhnya saat timeout.
+
+## Verifikasi lokal
+
+Jalankan `npm run typecheck`, `npm run build`, `npm test`, `node bench/run.mjs`, `npm pack --dry-run`, serta tiga pemeriksaan diri lokal (`node dist/cli.js check --strict`, `--strict --json`, dan `--strict --json --schema 2`).

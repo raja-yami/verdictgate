@@ -204,7 +204,13 @@ export function verdictConfigWeakened(before: string, after: string): string[] {
     keys.push("hygiene");
   const enforce = (o: Record<string, unknown>) =>
     (o.manifest as { enforce?: boolean })?.enforce;
-  if (enforce(oldObj) && !enforce(nextObj)) keys.push("manifest");
+  const manifestScope = (o: Record<string, unknown>) =>
+    (o.manifest as { scope?: string })?.scope ?? "global";
+  if (
+    (enforce(oldObj) && !enforce(nextObj)) ||
+    (manifestScope(oldObj) !== "selected" && manifestScope(nextObj) === "selected")
+  )
+    keys.push("manifest");
   if (
     Array.isArray(nextObj.gates) &&
     nextObj.gates.length &&

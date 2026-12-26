@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { contained } from "./path";
 import { redact } from "../reporter/redact";
 import { capture } from "./log";
@@ -16,7 +17,38 @@ export type RunOptions = {
   packages?: string[];
   reportFormat?: ReportFormat;
   reportPath?: string | null;
+  snapshotMode?: boolean;
 };
+
+function isBareSpecifier(spec: string): boolean {
+  return !/^(?:\.{1,2}(?:[\\/]|$)|[\\/]|[a-zA-Z]:|file:)/.test(spec);
+}
+
+function detectSnapshotMissingDep(output: string): string | null {
+  const pkgMatch = /Cannot find package ['"]([^'"]+)['"]/i.exec(output);
+  if (pkgMatch?.[1]) return pkgMatch[1];
+  const modMatch = /Cannot find module ['"]([^'"]+)['"]/i.exec(output);
+  if (modMatch?.[1] && isBareSpecifier(modMatch[1])) return modMatch[1];
+  const viteMatch = /Failed to resolve import ['"]([^'"]+)['"]/i.exec(output);
+  if (viteMatch?.[1] && isBareSpecifier(viteMatch[1])) return viteMatch[1];
+  return null;
+}
+
+function buildChildEnv(cwd?: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, CI: "true", NO_COLOR: "1" };
+  if (cwd) {
+    const localBin = join(cwd, "node_modules", ".bin");
+    if (existsSync(localBin)) {
+      const pathKey =
+        Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH";
+      const cur = env[pathKey] ?? "";
+      if (!cur.split(delimiter).includes(localBin)) {
+        env[pathKey] = [localBin, cur].filter(Boolean).join(delimiter);
+      }
+    }
+  }
+  return env;
+}
 
 function reportSignature(fullPath: string): {
   exists: boolean;
@@ -64,7 +96,7 @@ export function run(
       windowsHide: true,
       cwd: opts?.cwd,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, CI: "true", NO_COLOR: "1" },
+      env: buildChildEnv(opts?.cwd),
     });
     child.stdin.on("error", (err) => {
       if ((err as NodeJS.ErrnoException).code !== "EPIPE") reject(err);
@@ -138,7 +170,9 @@ export function run(
           exit === 127 ||
           exit === 9009 ||
           (exit !== 0 &&
-            /is not recognized as an internal or external command/i.test(log))
+            /is not recognized as an internal or external command|command not found/i.test(
+              log,
+            ))
         ) {
           resolveRun({
             name,
@@ -146,9 +180,25 @@ export function run(
             ...(opts?.packages ? { packages: opts.packages } : {}),
             exit,
             durationMs: Date.now() - start,
-            error: "INFRA: " + cmd + " unavailable " + distill(log),
+            error: opts?.snapshotMode
+              ? `INFRA: Snapshot runner "${cmd}" unavailable; install local deps`
+              : "INFRA: " + cmd + " unavailable " + distill(log),
           });
           return;
+        }
+        if (opts?.snapshotMode && exit !== 0) {
+          const missingDep = detectSnapshotMissingDep(log || output);
+          if (missingDep) {
+            resolveRun({
+              name,
+              category,
+              ...(opts?.packages ? { packages: opts.packages } : {}),
+              exit,
+              durationMs: Date.now() - start,
+              error: `INFRA: Missing snapshot dep "${missingDep}"; sync local deps`,
+            });
+            return;
+          }
         }
 
         const test = category === "test";

@@ -1,0 +1,169 @@
+import { writeFileSync } from "node:fs";
+import { git } from "../git/diff-reader";
+import type { Scope } from "../git/scope";
+import { json } from "../reporter/json-reporter";
+import { receipt } from "../reporter/receipt";
+import { sanitize } from "../reporter/redact";
+import { buildSchemaV2, type SchemaV2Options } from "../reporter/schema-v2";
+import { terminal } from "../reporter/terminal-reporter";
+import type { ExitCode, Receipt } from "../types";
+import type { CliState } from "./plan";
+
+export function emitReport(
+  state: CliState,
+  data: Receipt,
+  head: string | undefined,
+  scopeName = "working-tree",
+  tree?: string,
+  v2Opts?: SchemaV2Options,
+): void {
+  const scopeVal: "staged" | "base" | "worktree" = state.flags.has("--staged")
+    ? "staged"
+    : state.baseRequested
+      ? "base"
+      : "worktree";
+  const enriched = sanitize({
+    ...data,
+    scope: scopeVal,
+    head,
+  });
+  const exit: ExitCode =
+    enriched.status === "ERROR" ? 2 : enriched.status === "BLOCKED" ? 1 : 0;
+  process.exitCode = exit;
+
+  if (state.flags.has("--json") && state.schemaVersion === 2 && v2Opts) {
+    process.stdout.write(
+      JSON.stringify(buildSchemaV2(enriched, v2Opts)) + "\n",
+    );
+    return;
+  }
+  const output = state.flags.has("--json")
+    ? state.flags.has("--all-findings")
+      ? JSON.stringify(enriched)
+      : json(enriched)
+    : terminal(enriched, scopeName, tree);
+  process.stdout.write(output + "\n");
+}
+
+export type AuditMeta = {
+  version: string;
+  scopeName: string;
+  workingTreeClean: boolean;
+  executionSource: string;
+  range: Scope;
+  diffSha256: string;
+  skipped: string[];
+};
+
+export function writeAuditReport(
+  reportPath: string | undefined,
+  schemaVersion: 1 | 2,
+  data: Receipt,
+  v2Opts: SchemaV2Options,
+  meta: AuditMeta,
+): void {
+  if (!reportPath) return;
+  if (schemaVersion === 2) {
+    writeFileSync(
+      reportPath,
+      JSON.stringify(buildSchemaV2(data, v2Opts), null, 2) + "\n",
+      { flag: "wx", mode: 0o600 },
+    );
+    return;
+  }
+  const names = [...new Set(data.gates.map((g) => g.category))];
+  const notEvaluated = ["lint", "typecheck", "test"].filter(
+    (name) => !names.some((n) => n === name),
+  );
+  const audit = {
+    ...data,
+    verdictgateVersion: meta.version,
+    os: { platform: process.platform, arch: process.arch },
+    runtime: process.version,
+    strict: v2Opts.strict,
+    evidenceFresh: v2Opts.evidenceFresh,
+    scope: meta.scopeName,
+    workingTreeClean: meta.workingTreeClean,
+    executionSource: meta.executionSource,
+    configSource: v2Opts.configSource,
+    baseSha: meta.range.baseSha ?? null,
+    headSha: meta.range.headSha ?? null,
+    treeSha: meta.range.treeSha ?? null,
+    diffSha256: meta.diffSha256,
+    parseConfidence: v2Opts.parseConfidence ?? "structural",
+    coverage: {
+      evaluated: ["scanner", ...names],
+      notEvaluated,
+      skipped: meta.skipped,
+      submodulesDetected: v2Opts.submodulesDetected ?? [],
+      changedPackages: v2Opts.packageCoverage?.changedPackages ?? [],
+      verifiedPackages: v2Opts.packageCoverage?.verifiedPackages ?? [],
+      unverifiedPackages: v2Opts.packageCoverage?.unverifiedPackages ?? [],
+      missingRequiredGates:
+        v2Opts.packageCoverage?.missingRequiredGates ?? [],
+      complete: v2Opts.packageCoverage?.complete ?? notEvaluated.length === 0,
+      semanticCorrectness: "not_evaluated",
+    },
+    gates: data.gates.map((g) => ({
+      testsRan: null,
+      testsPassed: null,
+      testsFailed: null,
+      testsSkipped: null,
+      expectedFailures: null,
+      failedTestIds: [],
+      errorTestIds: [],
+      failedTestDetails: [],
+      ...g,
+      error: g.error ?? null,
+    })),
+  };
+  writeFileSync(reportPath, JSON.stringify(sanitize(audit), null, 2) + "\n", {
+    flag: "wx",
+    mode: 0o600,
+  });
+}
+
+export function emitErrorReport(
+  state: CliState,
+  error: unknown,
+  head: string | undefined,
+  version: string,
+): void {
+  let resolvedHead = head;
+  if (!resolvedHead && state.flags.has("--json")) {
+    try {
+      resolvedHead = git("rev-parse", "--verify", "HEAD").trim().slice(0, 7);
+    } catch {
+      resolvedHead = undefined; // no repository or unborn branch
+    }
+  }
+  const strict = state.flags.has("--strict");
+  const message =
+    error instanceof Error ? error.message : String(error);
+  emitReport(
+    state,
+    receipt(state.mode, [], [], strict, String(message), 0, true),
+    resolvedHead,
+    "working-tree",
+    undefined,
+    {
+      version,
+      scope: state.flags.has("--staged")
+        ? "staged"
+        : state.baseRequested
+          ? "base"
+          : "worktree",
+      head: resolvedHead ?? "",
+      strict,
+      evidenceFresh: false,
+      diffSha256: "",
+      workingTreeClean: false,
+      executionSource: "not_evaluated",
+      configSource: "not_evaluated",
+      baseSha: null,
+      treeSha: null,
+      headSha: null,
+      skipped: [],
+    },
+  );
+}

@@ -1,7 +1,12 @@
 import { redact } from "../reporter/redact";
 import { contained } from "./path";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import type { CheatFinding, GateResult } from "../types";
+import type {
+  CheatFinding,
+  GateConfig,
+  GateResult,
+  ManifestScope,
+} from "../types";
 
 export const DEFAULT_MANIFEST_PATH = ".verdictgate-manifest.json";
 
@@ -40,8 +45,12 @@ export function saveManifest(
   const map: Record<string, string[]> = {};
   for (const g of gates) {
     if (g.category !== "test") continue;
+    const key = g.name.trim();
+    if (key in map) {
+      throw Error(`Duplicate test gate name "${key}" in manifest`);
+    }
     const ids = [...new Set((g.executedTestIds ?? []).map(redact))].sort();
-    map[g.name] = ids;
+    map[key] = ids;
   }
   const manifest: TestManifest = {
     schemaVersion: 1,
@@ -56,15 +65,55 @@ export function saveManifest(
   return manifest;
 }
 
-export function checkManifest(
+export type ManifestEvaluationOptions = {
+  scope?: ManifestScope;
+  configuredGates?: GateConfig[];
+  excludedGates?: Map<string, string>;
+};
+
+export type ManifestEvaluationResult = {
+  findings: CheatFinding[];
+  excluded: Array<{ gate: string; reason: string }>;
+};
+
+export function evaluateManifest(
   manifest: TestManifest,
   gates: GateResult[],
   enforce: boolean,
-): CheatFinding[] {
+  opts?: ManifestEvaluationOptions,
+): ManifestEvaluationResult {
   const findings: CheatFinding[] = [];
-  const byName = new Map(gates.map((g) => [g.name, g]));
-  for (const [gateName, expectedIds] of Object.entries(manifest.gates)) {
+  const excluded: Array<{ gate: string; reason: string }> = [];
+  const scope = opts?.scope ?? "global";
+  const byName = new Map(gates.map((g) => [g.name.trim(), g]));
+  const configuredTestNames = opts?.configuredGates?.length
+    ? new Set(
+        opts.configuredGates
+          .filter((g) => g.category === "test")
+          .map((g) => g.name.trim()),
+      )
+    : null;
+
+  for (const [rawGateName, expectedIds] of Object.entries(manifest.gates)) {
+    const gateName = rawGateName.trim();
     if (!expectedIds.length) continue;
+    if (scope === "selected") {
+      if (configuredTestNames && !configuredTestNames.has(gateName)) {
+        findings.push({
+          file: ".",
+          line: 1,
+          rule: "MISSING_BASELINE_TESTS",
+          severity: enforce ? "block" : "warn",
+          message: `Gate "${gateName}" in baseline manifest is no longer configured in gates[] (${expectedIds.length} baseline test(s))`,
+        });
+        continue;
+      }
+      const excludeReason = opts?.excludedGates?.get(gateName);
+      if (excludeReason !== undefined) {
+        excluded.push({ gate: gateName, reason: excludeReason });
+        continue;
+      }
+    }
     const gate = byName.get(gateName);
     const ran = new Set((gate?.executedTestIds ?? []).map(redact));
     const missing = expectedIds.filter((id) => !ran.has(id));
@@ -78,5 +127,13 @@ export function checkManifest(
       });
     }
   }
-  return findings;
+  return { findings, excluded };
+}
+
+export function checkManifest(
+  manifest: TestManifest,
+  gates: GateResult[],
+  enforce: boolean,
+): CheatFinding[] {
+  return evaluateManifest(manifest, gates, enforce).findings;
 }

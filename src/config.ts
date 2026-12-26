@@ -80,11 +80,21 @@ function validateGates(raw: unknown): raw is GateConfig[] {
     "reportFormat",
     "reportPath",
   ]);
-  for (const g of raw) {
+  const seenNames = new Map<string, number>();
+  for (let i = 0; i < raw.length; i++) {
+    const g = raw[i];
     if (!g || typeof g !== "object" || Array.isArray(g)) return false;
     const obj = g as Record<string, unknown>;
     if (Object.keys(obj).some((k) => !gateKeys.has(k))) return false;
     if (typeof obj.name !== "string" || !obj.name.trim()) return false;
+    const trimmedName = obj.name.trim();
+    const prevIdx = seenNames.get(trimmedName);
+    if (prevIdx !== undefined) {
+      throw Error(
+        `Duplicate gate name "${trimmedName}" at gates[${prevIdx}] and gates[${i}]`,
+      );
+    }
+    seenNames.set(trimmedName, i);
     if (typeof obj.cmd !== "string" || !obj.cmd.trim()) return false;
     if (
       typeof obj.category !== "string" ||
@@ -246,7 +256,7 @@ export function config(external?: string): Config {
         typeof result.manifest !== "object" ||
         Array.isArray(result.manifest) ||
         Object.keys(result.manifest).some(
-          (k) => k !== "path" && k !== "enforce",
+          (k) => k !== "path" && k !== "enforce" && k !== "scope",
         ) ||
         ("path" in result.manifest &&
           result.manifest.path !== undefined &&
@@ -254,7 +264,11 @@ export function config(external?: string): Config {
             !isSafeRelativePath(result.manifest.path.trim()))) ||
         ("enforce" in result.manifest &&
           result.manifest.enforce !== undefined &&
-          typeof result.manifest.enforce !== "boolean")))
+          typeof result.manifest.enforce !== "boolean") ||
+        ("scope" in result.manifest &&
+          result.manifest.scope !== undefined &&
+          result.manifest.scope !== "global" &&
+          result.manifest.scope !== "selected")))
   )
     throw Error("Invalid " + path);
   return result;

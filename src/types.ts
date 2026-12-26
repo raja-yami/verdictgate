@@ -14,6 +14,7 @@ export type Category =
   | "artifact"
   | "custom";
 export type ReportFormat = "auto" | "junit" | "tap" | "text";
+export type ManifestScope = "global" | "selected";
 export type GateConfig = {
   name: string;
   cwd?: string;
@@ -42,6 +43,7 @@ export type Config = {
   manifest?: {
     path?: string;
     enforce?: boolean;
+    scope?: ManifestScope;
   };
 };
 import type { Rule } from "./scanner/registry";

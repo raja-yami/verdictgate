@@ -1,7 +1,13 @@
 import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import { git } from "./diff-reader";
+import {
+  cleanupSnapshotLinks,
+  collectDirtyOutsideIndex,
+  prepareSnapshotDeps,
+  type SnapshotDepsState,
+} from "./snapshot-deps";
 
 export function scope(staged: boolean, base?: string, audit = false) {
   if (staged && base) throw Error("--base and --staged are mutually exclusive");
@@ -34,13 +40,17 @@ export function detectSubmodules(entries: string): string[] {
 
 export async function snapshot<T>(
   tree: string | undefined,
-  run: (submodules: string[]) => Promise<T>,
+  run: (submodules: string[], snapshotDeps?: SnapshotDepsState) => Promise<T>,
 ) {
   if (!tree) return run(detectSubmodules(git("ls-files", "--stage", "-z")));
   const cwd = process.cwd();
+  const dirtyOutsideIndex = collectDirtyOutsideIndex();
   const dir = mkdtempSync(join(tmpdir(), "vg-index-"));
   const work = join(dir, "work");
   const saved = { ...process.env };
+  const pathKey =
+    Object.keys(saved).find((k) => k.toLowerCase() === "path") ?? "PATH";
+  let depsState: SnapshotDepsState | undefined;
   try {
     mkdirSync(work);
     // Pin checkout to the same immutable tree even if another process stages files.
@@ -56,16 +66,25 @@ export async function snapshot<T>(
       "--all",
       "--prefix=" + work.replaceAll("\\", "/") + "/",
     );
+    depsState = prepareSnapshotDeps(cwd, work, entries, dirtyOutsideIndex);
     for (const key of Object.keys(process.env))
       if (/^(GIT_|PYTHONPATH$|NODE_PATH$|INIT_CWD$)/i.test(key))
         delete process.env[key];
+    if (depsState.binPaths.length > 0) {
+      const currentPath = process.env[pathKey] ?? "";
+      process.env[pathKey] = [...depsState.binPaths, currentPath]
+        .filter(Boolean)
+        .join(delimiter);
+    }
     process.chdir(work);
     process.env.PWD = work;
-    return await run(submodules);
+    return await run(submodules, depsState);
   } finally {
     process.chdir(cwd);
+    if (depsState) cleanupSnapshotLinks(depsState.createdLinks);
     for (const key of ["PWD", "GIT_INDEX_FILE"])
       if (!(key in saved)) delete process.env[key];
+    if (!(pathKey in saved)) delete process.env[pathKey];
     Object.assign(process.env, saved);
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }

@@ -17,7 +17,7 @@ npx verdictgate init --all --hook
 npx verdictgate check
 ```
 
-Hook memakai CLI dari PATH atau menggunakan npx secara offline dari instalasi lokal atau cache npm. Untuk instalasi permanen, gunakan `npm install -D verdictgate@0.3.2`.
+Hook memakai CLI dari PATH atau menggunakan npx secara offline dari instalasi lokal atau cache npm. Untuk instalasi permanen, gunakan `npm install -D verdictgate@0.3.3`.
 
 ## Instalasi dari sumber
 
@@ -57,6 +57,8 @@ Pilih satu cakupan. `--base ref` memindai perubahan dari merge base hingga HEAD 
 
 Git menulis tree dari index lalu mengekspor salinan index yang dipatok ke tree itu dengan `checkout-index`. Deteksi stack, konfigurasi repo, dan gate (termasuk `cwd` subpaket di dalam snapshot) memakai direktori sementara yang dibersihkan setelah proses selesai. Index kosong, symlink terlacak (`120000`), dan kegagalan ekspor menghasilkan ERROR. Submodule (`160000`) terdeteksi tanpa crash dan dicatat di `coverage.submodulesDetected`. Filter checkout Git dan normalisasi akhir baris tetap berlaku.
 
+Untuk proyek Node dengan `node_modules` diabaikan Git, VerdictGate memeriksa kesamaan hash lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`) dan bagian dependensi `package.json` antara index dan working tree. Jika cocok, `node_modules` lokal tersedia, dan tidak ada tautan workspace lokal yang kotor di luar index, `node_modules` ditautkan ke snapshot sementara (memakai `junction` di Windows tanpa hak administrator) lalu dilepas sebelum pembersihan. Jika lockfile/dependensi berbeda, `node_modules` tidak tersedia, atau perintah gate gagal akibat runner/paket eksternal absen di snapshot, pemeriksaan berhenti dengan `ERROR` (exit 2) tanpa menjalankan instalasi jaringan otomatis. Hook `pre-commit.sh` memprioritaskan `node_modules/.bin/verdictgate`, lalu `PATH`, lalu `npx --offline`.
+
 ### Evidence Freshness & Batch Git
 
 Sebelum dan sesudah eksekusi gate pada checkout kerja, VerdictGate merekam fingerprint deterministik (`HEAD`, `git status`, ukuran, dan hash konten). Folder cache runtime sementara (`__pycache__/`, `*.pyc`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `coverage/`, `.vitest/`) serta `reportPath` yang dikonfigurasi dikecualikan. Jika file sumber bermutasi saat gate berjalan, `evidenceFresh` menjadi `false` dan temuan pemblokir `STALE_EVIDENCE` diterbitkan.
@@ -75,7 +77,7 @@ Pembacaan objek Git memakai dua tahap `git cat-file --batch-check` dan `git cat-
 - **`--strict`:** mempromosikan setiap temuan aktif `warn` menjadi `severity: "block"` **sebelum** menghitung `summary.blockers` dan `summary.warnings`, sehingga satu temuan tidak pernah dihitung ganda (`blockers: 1, warnings: 0`, dan `originalSeverity: "warn"` tersimpan di Schema v2).
 - **Schema v1 (`--json`, default):** wajib tetap **`<= 768 byte UTF-8`** termasuk trailing LF, dengan indikator ringkas opsional (`strict`, `incomplete`, `skipped`, `report`) bila relevan tanpa menggeser blocker utama.
 - **Schema v2 (`--json --schema 2`):** laporan terstruktur lengkap (teredaksi, tanpa batas 768 byte) berisi `schemaVersion: 2`, `verdictgateVersion`, `exitCode`, `evidenceFresh`, `diffSha256`, `parseConfidence`, `summary` (termasuk `waived`, `newBlockers`, `preExistingWarnings`, `testsSkipped`), `coverage` (`changedPackages`, `verifiedPackages`, `unverifiedPackages`, `missingRequiredGates`, `submodulesDetected`, `complete`, `semanticCorrectness: "not_evaluated"`), `findings[]` (dengan `findingId`, `origin`, `waiverReason`), dan `gates[]` (dengan `cwd`, `category`, `failedTestDetails`, `failureIdConfidence`).
-- **Single-run `--report-full`:** `check --strict --json [--schema 2] --report-full audit.json` menjalankan gate tepat satu kali dan menulis stdout serta file dengan `diffSha256` yang sama.
+- **Single-run `--report-full`:** `check --strict --json [--schema 2] --report-full audit.json` menjalankan gate tepat satu kali. Jaminan kesamaan `diffSha256` antara stdout dan file laporan berlaku untuk **Schema v2** (`--json --schema 2 --report-full`). Pada **Schema v1** (`--json`), stdout sengaja tidak menyertakan `diffSha256` demi menjaga anggaran `<= 768 byte` UTF-8, sementara file `--report-full` tetap merekam `diffSha256`.
 
 ## Cakupan Workspace / Monorepo
 
@@ -99,6 +101,14 @@ Gunakan `packages: ["*"]` pada gate root apabila orkestrator workspace memang me
   ],
   "gates": [
     {
+      "name": "web:typecheck",
+      "cwd": "apps/web",
+      "cmd": "npm run typecheck",
+      "category": "typecheck",
+      "packages": ["apps/web"],
+      "paths": ["apps/web/**"]
+    },
+    {
       "name": "web:lint",
       "cwd": "apps/web",
       "cmd": "npm run lint",
@@ -112,6 +122,7 @@ Gunakan `packages: ["*"]` pada gate root apabila orkestrator workspace memang me
       "cmd": "npm test",
       "category": "test",
       "packages": ["apps/web"],
+      "paths": ["apps/web/**"],
       "reportFormat": "auto",
       "reportPath": null
     }
@@ -125,16 +136,19 @@ Gunakan `packages: ["*"]` pada gate root apabila orkestrator workspace memang me
   },
   "manifest": {
     "path": ".verdictgate-manifest.json",
-    "enforce": false
+    "enforce": false,
+    "scope": "global"
   },
   "timeoutMs": 60000
 }
 ```
 
+- `gates[].name` wajib unik setelah `trim()`. Nama ganda (mis. `"unit"` dan `" unit "`) ditolak dengan `ERROR` (exit 2) beserta kedua indeks yang bentrok tanpa mengubah manifest lama.
 - `gates[].category` mendukung `"typecheck" | "lint" | "test" | "build" | "artifact" | "custom"`. `cwd` dan `reportPath` wajib relatif dan berada di dalam root repo (path traversal dan symlink escape ditolak).
 - `gates[].reportFormat` mendukung `"auto" | "junit" | "tap" | "text"`. Jika `reportPath` diisi, VerdictGate memverifikasi file laporan baru dibuat/diubah selama run berjalan (`STALE_REPORT_FILE` bila basi).
 - `waivers[]` menolak wildcard `"*"`, aturan non-waivable (`VERDICTGATE_TAMPERED`, `CONFIG_WEAKENED`, `STALE_EVIDENCE`), alasan kosong, dan tanggal tidak valid. Waiver kedaluwarsa tidak diterapkan dan menerbitkan `WAIVER_EXPIRED`. Penambahan/perubahan `waivers`, `allowlist`, `allowedLintDisables`, `gates`, `requiredGates`, atau `coverage` di dalam diff tetap memicu `VERDICTGATE_TAMPERED` / `CONFIG_WEAKENED`.
 - `allowlist` v1 tetap didukung (legacy).
+- `manifest.scope` mendukung `"global"` (default) dan `"selected"`. Pada mode `"global"`, seluruh gate baseline di manifest tetap diperiksa. Pada mode `"selected"`, gate baseline yang masih ada di `gates[]` tetapi berada di luar filter `paths` aktif dikecualikan secara transparan (dicatat di `coverage.skipped` dan `note`, bukan `MISSING_BASELINE_TESTS`). Gate baseline yang dihapus dari `gates[]` dan ID tes yang hilang dari gate aktif tetap dilaporkan sebagai `MISSING_BASELINE_TESTS`.
 - `verdictgate manifest update` menyimpan ID dari laporan terstruktur ke `.verdictgate-manifest.json`. Jika tidak ada gate tes, ada gate tes yang gagal, atau satu gate tes tidak melaporkan ID, perintah keluar dengan kode 2 dan mempertahankan manifest lama. Saat pemeriksaan, gate yang hilang atau tanpa ID membuat semua ID acuannya dilaporkan sebagai `MISSING_BASELINE_TESTS`. Gunakan `manifest.enforce: true` atau `--strict` untuk memblokirnya.
 
 ## Aturan
@@ -167,7 +181,7 @@ Mendukung JS/TS/JSX/TSX/MJS/CJS, Google Apps Script (`.gs`), dan Python (`.py`, 
 
 ## Batas yang tersisa
 
-Parser struktural VerdictGate adalah lexer/extractor ringan zero-dependency, bukan AST penuh berbasis compiler (`typescript`/`babel`/Python `ast`). Indireksi helper dinamis, metaprogramming, sintaks eksperimental yang gagal diparse (jatuh ke `parseConfidence: "heuristic"`), serta runner khusus tanpa output JUnit/TAP tetap memerlukan tinjauan. VerdictGate bukan pemeriksa kebenaran semantik atau kualitas visual UI. Lihat [catatan rilis 0.3.2](docs/release-v0.3.2.md).
+Parser struktural VerdictGate adalah lexer/extractor ringan zero-dependency, bukan AST penuh berbasis compiler (`typescript`/`babel`/Python `ast`). Indireksi helper dinamis, metaprogramming, sintaks eksperimental yang gagal diparse (jatuh ke `parseConfidence: "heuristic"`), serta runner khusus tanpa output JUnit/TAP tetap memerlukan tinjauan. VerdictGate bukan pemeriksa kebenaran semantik atau kualitas visual UI. Lihat [catatan rilis 0.3.3](docs/release-v0.3.3.md).
 
 ## Integrasi agen
 
@@ -189,8 +203,8 @@ npm pack
 
 `npm test` menjalankan seluruh suite Vitest dan tiga skenario Bluff Bench (Python 3 diperlukan). Tes integrasi menjalankan `dist/cli.js`. [Rencana awal](https://github.com/raja-yami/verdictgate/blob/main/plan.md) · [Lisensi MIT](LICENSE).
 
-## Kandidat 0.3.2
+## Rilis 0.3.3
 
-Pemeriksaan mencakup perubahan skrip yang menyamarkan kegagalan, batas stdout dan stderr, integritas manifest, pemindahan assertion, serta kelengkapan plan TAP. Lihat [rincian 0.3.2](docs/release-v0.3.2.md).
+Rilis patch ini memperkuat validasi keunikan nama gate (F01), kesiapan dependensi snapshot `--staged` dan konsistensi hook `pre-commit.sh` (F02), kebijakan cakupan manifest monorepo `manifest.scope` (F03), sinkronisasi contoh `README.md` serta batas `diffSha256` (F06), dan modularisasi `src/cli/` bersama uji instalasi tarball konsumen serta matriks CI (F08). Lihat [rincian 0.3.3](docs/release-v0.3.3.md) dan [rincian 0.3.2](docs/release-v0.3.2.md).
 
-**Batas Windows (N5).** Proses turunan yang melepaskan diri melalui double-fork dapat bertahan setelah timeout. Dukungan Windows Job Object ditunda ke 0.4.0. Untuk mengurangi alarm palsu, anotasi parameter `: any` dan `expect(x).not.toBe(999999)` tidak diblokir hanya berdasarkan bentuknya.
+**Batas yang tersisa.** F04–F05 dijadwalkan untuk `0.4.0`. Dukungan Windows Job Object (F07 / N5) tetap diparkir; proses turunan yang melepaskan diri melalui double-fork di Windows belum dijamin berhenti seluruhnya saat timeout.

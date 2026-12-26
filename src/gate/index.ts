@@ -18,22 +18,48 @@ function resolveSafeCwd(repoRoot: string, rawCwd?: string): string {
   return realTarget;
 }
 
+function isGateExcludedByPaths(
+  gate: { paths?: string[] },
+  changedFiles: string[],
+): boolean {
+  return Boolean(
+    gate.paths &&
+      gate.paths.length > 0 &&
+      changedFiles.length > 0 &&
+      !changedFiles.some((f) => gate.paths!.some((p) => matchGlob(p, f))),
+  );
+}
+
+export function excludedGatesByPath(
+  config: Config,
+  changedFiles: string[],
+): Map<string, string> {
+  const excluded = new Map<string, string>();
+  if (!config.gates || !config.gates.length || !changedFiles.length)
+    return excluded;
+  for (const gate of config.gates) {
+    if (isGateExcludedByPaths(gate, changedFiles)) {
+      excluded.set(
+        gate.name.trim(),
+        `outside active paths filter (${gate.paths!.join(", ")})`,
+      );
+    }
+  }
+  return excluded;
+}
+
 export async function execute(
   config: Config,
   changed: boolean,
   strict = false,
   changedFiles: string[] = [],
   repoRoot = process.cwd(),
+  opts?: { snapshotMode?: boolean },
 ) {
   const results: GateResult[] = [];
   if (config.gates && config.gates.length > 0) {
     for (const gate of config.gates) {
-      if (
-        gate.paths &&
-        gate.paths.length > 0 &&
-        changedFiles.length > 0 &&
-        !changedFiles.some((f) => gate.paths!.some((p) => matchGlob(p, f)))
-      ) {
+      if (isGateExcludedByPaths(gate, changedFiles)) {
         continue;
       }
       const cwdLabel = gate.cwd?.trim() || ".";
@@ -73,6 +99,7 @@ export async function execute(
             packages,
             reportFormat: gate.reportFormat,
             reportPath: gate.reportPath,
+            snapshotMode: opts?.snapshotMode,
           },
         );
         results.push({
@@ -118,7 +145,7 @@ export async function execute(
           strict,
           category,
           native,
-          { packages: ["root"] },
+          { packages: ["root"], snapshotMode: opts?.snapshotMode },
         )),
       });
     } catch (e) {
