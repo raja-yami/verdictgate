@@ -9,7 +9,10 @@ Use --report-full with a fresh private path for complete findings and coverage. 
 Read each finding and gate exit code. Fix root causes and rerun the full check.
 Never weaken tests, suppress errors, edit .verdictgate.json or disable verification to obtain PASS.
 Limit fixes to three iterations. If still blocked, report the remaining evidence and stop.
-Only report verified success on a full PASS. Disclose skipped checks and warnings.
-Require schemaVersion 1, mode full and status PASS. Check summary, findings and gate results.
+Disclose skipped checks and warnings.
+Read schemaVersion 1. Check summary, findings and gate results.
 On ERROR report the infrastructure problem, resolve it and verify again. Never treat ERROR as success.
-If omitted > 0, run npx verdictgate check for the full terminal report before deciding what to fix.
+Claim full verification only when the full-mode run reports PASS, coverage is complete (`incomplete` is not true in the compact report and `coverage.complete === true` in the full report), and every check required by the prompt or configuration has a passing result and verified evidence from that same run.
+If `incomplete: true`, Git scope is empty, or any required check did not run or lacks verified evidence, label the result **Verification incomplete**. This includes a missing mypy result or an unresolved count of deselected tests.
+Report one row per required check with its command, scope, outcome or reason, and the applicable `evidence.status` from the full report. Mark missing evidence as unavailable. Use `evidence.status` to assess evidence, since `evidenceFresh` alone is insufficient.
+If `omitted > 0`, read the full report from the same run if available. If a rerun is needed, keep the original Git scope, configuration, and revision reference fixed. Record it as a new run and keep its results and evidence together.
