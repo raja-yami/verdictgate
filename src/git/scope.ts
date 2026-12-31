@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
   cpSync,
@@ -5,6 +6,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -278,6 +280,42 @@ export async function snapshot<T>(
     process.off("SIGTERM", onSigTerm);
     cleanup();
   }
+}
+
+export function detectIgnoredRootConfig(): {
+  detected: boolean;
+  paths: string[];
+} {
+  let rootEntries: string[];
+  try {
+    rootEntries = readdirSync(".");
+  } catch {
+    return { detected: true, paths: [".verdictgate.json"] };
+  }
+  const candidates = rootEntries.filter((name) =>
+    /^\.verdictgate\.json$/i.test(name),
+  );
+  if (candidates.length === 0) return { detected: false, paths: [] };
+
+  const flagged: string[] = [];
+  for (const name of candidates) {
+    try {
+      const tracked = git("ls-files", "--stage", "-z", "--", name);
+      // Tracked configs matching an ignore pattern are not automatically rejected.
+      if (tracked) continue;
+    } catch {
+      flagged.push(name);
+      continue;
+    }
+    const res = spawnSync(
+      "git",
+      ["-c", "core.quotePath=false", "check-ignore", "-q", "--", name],
+      { stdio: "ignore" },
+    );
+    // Exit 0 = ignored, 1 = not ignored, anything else/error = unprovable.
+    if (res.status !== 1) flagged.push(name);
+  }
+  return { detected: flagged.length > 0, paths: flagged };
 }
 
 export function checkoutState(

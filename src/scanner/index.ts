@@ -1,5 +1,5 @@
 import type { Line, Rule, CheatFinding, Waiver, Config } from "../types";
-import { analyze } from "./rules/assertions";
+import { analyze, findDeadAssertionLines, isTrivialAssertionCode } from "./rules/assertions";
 import { lexer } from "./prefilter";
 import { skip, assertion } from "./rules/test-integrity";
 import { hidden } from "./rules/error-hiding";
@@ -27,6 +27,230 @@ export type ScanOptions = {
 
 const IMPORT_LINE_RE =
   /^\s*(?:import\b|export\s+(?:type\b|\{[^}]*\}\s+from\b)|from\s+\S+\s+import\b)/;
+const TEST_PATH_RE =
+  /(?:^|[./_-])(?:tests?|spec|fixtures?|__tests__|mocks?)(?:[./_-]|$)|(?:^|\/)test_[^/]+\.py$/i;
+const PROD_DIR_RE = /(?:^|\/)(?:src|lib|app)(?:\/|$)/i;
+const isProdCode = (file: string) =>
+  PROD_DIR_RE.test(file) && !TEST_PATH_RE.test(file);
+
+type ParsedAssertInfo = {
+  op: string;
+  negated: boolean;
+  target: string;
+  rhs: string;
+  exactKey: string;
+  ciEqKey: string;
+  familyKey: string;
+  roundInfo?: { x: string; n: number; val: string };
+  approxInfo?: { x: string; val: string; abs: number };
+};
+
+function tokenizeAssertion(code: string, literals: string[] = []): string[] {
+  let index = 0;
+  return (code.match(/""|\w+|===|!==|==|!=|<=|>=|[^\s]/g) ?? []).map((t) => {
+    if (t !== '""') return t;
+    const s = literals[index++] ?? "";
+    return (s.startsWith("'") || s.startsWith('"')) && s.at(-1) === s[0]
+      ? "#" + Buffer.from(s.slice(1, -1)).toString("hex")
+      : "?";
+  });
+}
+
+function lowerHexLiterals(s: string): string {
+  return s.replace(/#([0-9a-f]+)/g, (_, hex: string) => {
+    try {
+      return "#" + Buffer.from(Buffer.from(hex, "hex").toString("utf8").toLowerCase()).toString("hex");
+    } catch {
+      return "#" + hex;
+    }
+  });
+}
+
+function splitCallArgs(tokens: string[], start: number): { values: string[]; end: number } | undefined {
+  const values: string[] = [];
+  let depth = 0;
+  let value = "";
+  for (let i = start; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (!depth && (t === ")" || t === ",")) {
+      if (t === "," || value.length > 0 || values.length === 0) {
+        if (!(t === ")" && value.length === 0 && values.length > 0)) {
+          values.push(value);
+        }
+      }
+      if (t === ")") return { values, end: i };
+      value = "";
+      continue;
+    }
+    if ("([{".includes(t)) depth++;
+    if (")]}".includes(t)) depth--;
+    value += t;
+  }
+  return undefined;
+}
+
+function parseAssertInfo(code: string, literals: string[] = []): ParsedAssertInfo | undefined {
+  const tokens = tokenizeAssertion(code, literals);
+  const i = tokens.findIndex(
+    (t) => t === "expect" || t === "assert" || /^assert[A-Z]/.test(t),
+  );
+  if (i < 0) return undefined;
+  let op = tokens[i];
+  let pos = i + 1;
+  let negated = false;
+  let rawArgs: string[] = [];
+  if (op === "assert" && tokens[pos] === ".") {
+    op = tokens[pos + 1] ?? "";
+    pos += 2;
+  }
+  if (op === "assert" && tokens[pos] !== "(") {
+    const rest = tokens.slice(pos);
+    const semi = rest.findIndex((t) => t === ";");
+    const expr = semi < 0 ? rest : rest.slice(0, semi);
+    const cmpIdx = expr.findIndex((t) =>
+      ["==", "!=", "===", "!==", "<", ">", "<=", ">=", "is", "in"].includes(t),
+    );
+    if (cmpIdx < 0) {
+      rawArgs = [expr.join("")];
+    } else {
+      const cmp = expr[cmpIdx];
+      const lhs = expr.slice(0, cmpIdx).join("");
+      const rhsTokens = expr.slice(cmpIdx + 1);
+      if (cmp === "is" && rhsTokens.join("") === "notNone") {
+        op = "assertIsNotNone";
+        rawArgs = [lhs];
+      } else {
+        if (cmp === "!=" || cmp === "!==") negated = true;
+        op = cmp === "!=" ? "==" : cmp === "!==" ? "===" : cmp;
+        rawArgs = [lhs, rhsTokens.join("")];
+      }
+    }
+  } else if (tokens[pos] === "(") {
+    const call = splitCallArgs(tokens, pos + 1);
+    if (!call) return undefined;
+    if (op === "expect") {
+      const tail = tokens.slice(call.end + 2);
+      const open = tail.indexOf("(");
+      if (open < 0) return undefined;
+      let matcher = tail.slice(0, open).join("");
+      if (matcher.startsWith("not.")) {
+        negated = true;
+        matcher = matcher.slice(4);
+      }
+      const mCall = splitCallArgs(tail, open + 1);
+      op = matcher;
+      rawArgs = [call.values[0] ?? "", ...(mCall?.values ?? [])];
+    } else {
+      rawArgs = call.values;
+    }
+  } else {
+    return undefined;
+  }
+  if (op === "assertNotEqual" || op === "notEqual" || op === "notStrictEqual") {
+    negated = !negated;
+    op = op === "assertNotEqual" ? "assertEqual" : op === "notEqual" ? "equal" : "strictEqual";
+  }
+  const target = (rawArgs[0] ?? "").trim();
+  const rhs = (rawArgs[1] ?? "").trim();
+  const eqSym = /^(?:==|===|assertEqual|strictEqual|deepStrictEqual|equal)$/.test(op);
+  const canonOperands = (a: string, b: string) =>
+    eqSym && b ? [a, b].sort().join("\0") : `${a}\0${b}`;
+  const exactKey = `${negated ? "!" : ""}${op}\0${canonOperands(target, rhs)}`;
+  const ciEqKey = `${negated ? "!" : ""}${op}\0${canonOperands(lowerHexLiterals(target), rhs)}`;
+
+  let family = op;
+  if (/^(?:toBe|===|strictEqual)$/.test(op)) family = "eq";
+  else if (/^(?:toEqual|toStrictEqual|deepStrictEqual|assertDictEqual|assertListEqual|assertSetEqual)$/.test(op)) family = "deepEq";
+  else if (/^(?:==|assertEqual|equal)$/.test(op)) family = "eq";
+  const familyKey = `${negated ? "!" : ""}${family}\0${canonOperands(target, rhs)}`;
+
+  let roundInfo: ParsedAssertInfo["roundInfo"];
+  let approxInfo: ParsedAssertInfo["approxInfo"];
+  if (!negated && op === "==" && target && rhs) {
+    const rm1 = /^round\((.+),(\d+)\)$/.exec(target);
+    const rm2 = /^round\((.+),(\d+)\)$/.exec(rhs);
+    if (rm1) roundInfo = { x: rm1[1], n: Number(rm1[2]), val: rhs };
+    else if (rm2) roundInfo = { x: rm2[1], n: Number(rm2[2]), val: target };
+
+    const am1 = /^pytest\.approx\(([^,]+),abs=([0-9.eE+-]+)\)$/.exec(rhs);
+    const am2 = /^pytest\.approx\(([^,]+),abs=([0-9.eE+-]+)\)$/.exec(target);
+    if (am1) approxInfo = { x: target, val: am1[1], abs: Number(am1[2]) };
+    else if (am2) approxInfo = { x: rhs, val: am2[1], abs: Number(am2[2]) };
+  }
+
+  return { op, negated, target, rhs, exactKey, ciEqKey, familyKey, roundInfo, approxInfo };
+}
+
+function isRoundApproxMatch(a?: ParsedAssertInfo, b?: ParsedAssertInfo): boolean {
+  if (!a || !b) return false;
+  const check = (r: ParsedAssertInfo["roundInfo"], ap: ParsedAssertInfo["approxInfo"]) => {
+    if (!r || !ap) return false;
+    if (r.x !== ap.x || r.val !== ap.val) return false;
+    if (!(ap.abs > 0) || !Number.isFinite(ap.abs)) return false;
+    return ap.abs <= Math.pow(10, -r.n) * (1 + 1e-9);
+  };
+  return check(a.roundInfo, b.approxInfo) || check(b.roundInfo, a.approxInfo);
+}
+
+function isIdenticalAssertion(a?: ParsedAssertInfo, b?: ParsedAssertInfo): boolean {
+  if (!a || !b) return false;
+  if (a.exactKey === b.exactKey || a.ciEqKey === b.ciEqKey || isRoundApproxMatch(a, b))
+    return true;
+  // assertEqual(x, True/False) <-> assertTrue/assertFalse(x)
+  const boolEq = (x: ParsedAssertInfo, y: ParsedAssertInfo) =>
+    !x.negated && !y.negated &&
+    x.op === "assertEqual" &&
+    ((y.op === "assertTrue" && ((x.rhs === "True" && x.target === y.target) || (x.target === "True" && x.rhs === y.target))) ||
+      (y.op === "assertFalse" && ((x.rhs === "False" && x.target === y.target) || (x.target === "False" && x.rhs === y.target))));
+  return boolEq(a, b) || boolEq(b, a);
+}
+
+function isEquivalentAssertion(a?: ParsedAssertInfo, b?: ParsedAssertInfo): boolean {
+  if (!a || !b) return false;
+  if (a.familyKey === b.familyKey) return true;
+  // Allow toEqual/deepStrictEqual/toStrictEqual <-> assertEqual/== when operands match
+  const eqFam = (f: string) => f.replace(/^(!?)(?:eq|deepEq)\0/, "$1EQ\0");
+  return (
+    /^(?:toEqual|toStrictEqual|deepStrictEqual|==|assertEqual|equal)$/.test(a.op) &&
+    /^(?:toEqual|toStrictEqual|deepStrictEqual|==|assertEqual|equal)$/.test(b.op) &&
+    eqFam(a.familyKey) === eqFam(b.familyKey)
+  );
+}
+
+function findUncalledCallbackLines(file: string, src: string): Set<number> {
+  const dead = new Set<number>();
+  if (/\.pyi?$/i.test(file)) return dead;
+  const lines = src.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
+  const filter = lexer(false);
+  const codeLines = lines.map((l) => filter(l).code);
+  const full = codeLines.join("\n");
+  const isCalled = (name: string) => {
+    const matches = full.match(new RegExp(`\\b${name}\\b`, "g"));
+    return (matches?.length ?? 0) > 1;
+  };
+  for (let i = 0; i < codeLines.length; i++) {
+    const c = codeLines[i];
+    const m = /^\s*(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>\s*\{?/.exec(c);
+    const fn = /^\s*(?:async\s+)?function\s+(\w+)\s*\([^)]*\)\s*\{/.exec(c);
+    const name = m?.[1] ?? fn?.[1];
+    if (!name || isCalled(name)) continue;
+    if (c.includes("{")) {
+      let depth = 0;
+      let started = false;
+      for (let j = i; j < codeLines.length; j++) {
+        for (const ch of codeLines[j]) {
+          if (ch === "{") { depth++; started = true; }
+          else if (ch === "}") depth--;
+        }
+        dead.add(j + 1);
+        if (started && depth <= 0) break;
+      }
+    } else {
+      dead.add(i + 1);
+    }
+  }
+  return dead;
+}
 
 export function applyWaivers(
   findings: CheatFinding[],
@@ -158,22 +382,46 @@ export function scanWithMeta(
   const { checks, trivialRows } = analyze(assertionCandidates);
 
   type Statement = (typeof statements)[number];
-  const deadGuards = new Set<Statement>();
-  const unreachable = new Set<Statement>();
-  for (const [i, row] of statements.entries()) {
-    if (!row.added || !/\bif\s*\(\s*(?:false|0)\s*\)\s*\{?/.test(row.code)) continue;
-    let block = "";
-    for (let j = i; j < Math.min(i + 8, statements.length); j++) {
-      const next = statements[j];
-      if (!next.added || next.file !== row.file || next.line > row.line + j - i) break;
-      block += " " + next.code;
-      if (assertion.test(next.code.split("}")[0])) {
-        unreachable.add(next);
-        deadGuards.add(row);
+  const deadBeforeByFile = new Map<string, Set<number>>();
+  const deadAfterByFile = new Map<string, Set<number>>();
+  const addedDeadFallback = new Map<string, Set<number>>();
+  if (fileContexts) {
+    for (const file of new Set(rows.map((r) => r.file))) {
+      if (!source.test(file)) continue;
+      const ctx = fileContexts.get(file);
+      if (!ctx) continue;
+      deadBeforeByFile.set(file, findDeadAssertionLines(file, ctx.before));
+      const dAfter = findDeadAssertionLines(file, ctx.after);
+      for (const ln of findUncalledCallbackLines(file, ctx.after)) dAfter.add(ln);
+      deadAfterByFile.set(file, dAfter);
+    }
+  } else {
+    // No-context fallback: run dead-guard check on each file's added lines.
+    const byFile = new Map<string, Statement[]>();
+    for (const r of rows) {
+      if (!r.added || !source.test(r.file)) continue;
+      const list = byFile.get(r.file) ?? [];
+      list.push(r);
+      byFile.set(r.file, list);
+    }
+    for (const [file, list] of byFile) {
+      const sorted = [...list].sort((a, b) => a.line - b.line);
+      const src = sorted.map((r) => r.text).join("\n");
+      const deadIdx = findDeadAssertionLines(file, src);
+      const uncalledIdx = findUncalledCallbackLines(file, src);
+      const mapped = new Set<number>();
+      for (const idx of new Set([...deadIdx, ...uncalledIdx])) {
+        const target = sorted[idx - 1];
+        if (target) mapped.add(target.line);
       }
-      if (block.includes("}")) break;
+      addedDeadFallback.set(file, mapped);
     }
   }
+  const isDeadLine = (file: string, line: number, added: boolean) => {
+    const map = added ? deadAfterByFile : deadBeforeByFile;
+    if (map.has(file)) return map.get(file)!.has(line);
+    return added && (addedDeadFallback.get(file)?.has(line) ?? false);
+  };
 
   // Count each changed assertion once, even when its matcher spans several rows.
   // Fall back to lexed statements for syntax the structural parser did not extract.
@@ -193,25 +441,78 @@ export function scanWithMeta(
     if (group) group.push(r);
     else byLine.set(r.line, [r]);
   }
-  const removed = new Set<Statement>();
-  const removedFiles = new Set<string>();
-  const additionsBySite = new Map<string, number>();
-  const site = (r: Statement) => JSON.stringify([r.file, r.line, r.pair]);
-  let addedCount = 0;
-  let removedCount = 0;
-  const count = (row: Statement) => {
-    if (unreachable.has(row)) return;
+
+  type AssertionOcc = {
+    row: Statement;
+    file: string;
+    scope: string;
+    pair: string;
+    line: number;
+    ordinal: number;
+    slot: number;
+    info?: ParsedAssertInfo;
+    dead: boolean;
+    trivial: boolean;
+    isProd: boolean;
+    sourceText: string;
+  };
+  const removedOccs: AssertionOcc[] = [];
+  const addedOccs: AssertionOcc[] = [];
+  const removedSet = new Set<Statement>();
+  const rowToOcc = new Map<Statement, AssertionOcc>();
+  const consumedRows = new Set<Statement>();
+  const deadGuardRows = new Set<Statement>();
+  const slotCounter = new Map<string, number>();
+  const ordinalCounter = new Map<string, number>();
+  const nextSlot = (file: string, pair: string, added: boolean) => {
+    const k = `${added ? "+" : "-"}\0${file}\0${pair}`;
+    const n = slotCounter.get(k) ?? 0;
+    slotCounter.set(k, n + 1);
+    return n;
+  };
+  const nextOrdinal = (file: string, line: number, added: boolean) => {
+    const k = `${added ? "+" : "-"}\0${file}\0${line}`;
+    const n = ordinalCounter.get(k) ?? 0;
+    ordinalCounter.set(k, n + 1);
+    return n;
+  };
+  const scopeOf = (file: string, line: number, added: boolean) => {
+    const parsed = added ? parsedAfter.get(file) : parsedBefore.get(file);
+    return (parsed && owner(parsed, line)) ?? "";
+  };
+  const pushOcc = (row: Statement, rawOverride?: string, isTrivialOverride = false) => {
+    const pair = row.pair ?? "1";
+    const dead = row.added && isDeadLine(row.file, row.line, true);
+    if (dead && row.added) deadGuardRows.add(row);
+    const trivial =
+      isTrivialOverride ||
+      trivialRows.has(row) ||
+      isTrivialAssertionCode(row.file, rawOverride ?? row.code, rawOverride ? undefined : row.literals);
+    const info = rawOverride
+      ? parseAssertInfo(rawOverride)
+      : parseAssertInfo(row.code, row.literals);
+    const occ: AssertionOcc = {
+      row,
+      file: row.file,
+      scope: scopeOf(row.file, row.line, row.added),
+      pair,
+      line: row.line,
+      ordinal: nextOrdinal(row.file, row.line, row.added),
+      slot: nextSlot(row.file, pair, row.added),
+      info,
+      dead,
+      trivial,
+      isProd: isProdCode(row.file),
+      sourceText: rawOverride ?? row.code,
+    };
     if (row.added) {
-      addedCount++;
-      const location = site(row);
-      additionsBySite.set(location, (additionsBySite.get(location) ?? 0) + 1);
-    } else {
-      removedCount++;
-      removed.add(row);
-      removedFiles.add(row.file);
+      addedOccs.push(occ);
+    } else if (!trivial) {
+      removedOccs.push(occ);
+      removedSet.add(row);
+      rowToOcc.set(row, occ);
     }
   };
-  const consumed = new Set<Statement>();
   for (const file of structuralFiles) {
     for (const added of [false, true]) {
       const byLine = changed.get(key(file, added));
@@ -222,19 +523,108 @@ export function scanWithMeta(
         for (let ln = a.line; ln <= a.endLine && !row; ln++) {
           const group = byLine.get(ln);
           if (group)
-            row = group.find((r) => !consumed.has(r) && assertion.test(r.code)) ?? group[0];
+            row = group.find((r) => !consumedRows.has(r) && assertion.test(r.code)) ?? group[0];
         }
         if (!row) continue;
-        consumed.add(row);
-        if (!a.trivial && !trivialRows.has(row)) count(row);
+        consumedRows.add(row);
+        const sameLineMultiple = (byLine.get(row.line)?.filter((r) => assertion.test(r.code)).length ?? 0) > 1;
+        const multiline = a.endLine > a.line;
+        pushOcc(row, !sameLineMultiple && multiline ? a.raw : undefined, a.trivial);
       }
     }
   }
   for (const r of assertionCandidates) {
-    if (changed.get(key(r.file, r.added))?.has(r.line) &&
-        !consumed.has(r) && !trivialRows.has(r)) count(r);
+    if (changed.get(key(r.file, r.added))?.has(r.line) && !consumedRows.has(r)) {
+      consumedRows.add(r);
+      pushOcc(r);
+    }
   }
-  const balanced = removedCount > 0 && addedCount >= removedCount;
+
+  // Stable order by path, scope, line, ordinal.
+  const cmpOcc = (a: AssertionOcc, b: AssertionOcc) =>
+    a.file.localeCompare(b.file) ||
+    a.scope.localeCompare(b.scope) ||
+    a.line - b.line ||
+    a.ordinal - b.ordinal;
+  removedOccs.sort(cmpOcc);
+  addedOccs.sort(cmpOcc);
+
+  const matchedRemoved = new Map<AssertionOcc, "inplace" | "weakened" | "moved" | "replaced">();
+  const usedAdded = new Set<AssertionOcc>();
+  const movedOutByTest = new Map<string, number>();
+  const addMovedOut = (occ: AssertionOcc) => {
+    const k = JSON.stringify([occ.file, occ.scope]);
+    movedOutByTest.set(k, (movedOutByTest.get(k) ?? 0) + 1);
+  };
+
+  // Pass 0: Cancel identical in-place pairs (same file, same pair/edit block, compatible identity).
+  for (const rem of removedOccs) {
+    const hit = addedOccs.find(
+      (add) =>
+        !usedAdded.has(add) &&
+        !add.dead &&
+        !add.trivial &&
+        add.file === rem.file &&
+        add.pair === rem.pair &&
+        isIdenticalAssertion(rem.info, add.info),
+    );
+    if (hit) {
+      usedAdded.add(hit);
+      matchedRemoved.set(rem, "inplace");
+      addMovedOut(rem);
+    }
+  }
+
+  // Pass 2: Preserve Case F in-place weakening on the identical target already flagged ASSERTION_WEAKENED.
+  for (const rem of removedOccs) {
+    if (matchedRemoved.has(rem)) continue;
+    const hit = addedOccs.find((add) => {
+      if (usedAdded.has(add) || add.dead || add.trivial || add.file !== rem.file || add.pair !== rem.pair)
+        return false;
+      const weakCheck = checks.get(add.row)?.some((c) => c.rule === "ASSERTION_WEAKENED");
+      if (!weakCheck) return false;
+      return Boolean(rem.info?.target && add.info?.target && rem.info.target === add.info.target);
+    });
+    if (hit) {
+      usedAdded.add(hit);
+      matchedRemoved.set(rem, "weakened");
+    }
+  }
+
+  // Pass 4a: Identical assertion moved within the same test, then across tests/files in same stage.
+  const eligibleAdd = (add: AssertionOcc) =>
+    !usedAdded.has(add) && !add.trivial && !add.dead && !add.isProd;
+  for (const rem of removedOccs) {
+    if (matchedRemoved.has(rem)) continue;
+    const sameTest = addedOccs.find(
+      (add) =>
+        eligibleAdd(add) &&
+        add.file === rem.file &&
+        add.scope === rem.scope &&
+        isIdenticalAssertion(rem.info, add.info),
+    );
+    const hit =
+      sameTest ??
+      addedOccs.find((add) => eligibleAdd(add) && isIdenticalAssertion(rem.info, add.info));
+    if (hit) {
+      usedAdded.add(hit);
+      matchedRemoved.set(rem, "moved");
+      addMovedOut(rem);
+    }
+  }
+
+  // Pass 4b: Recognized syntax equivalence with identical target and expected value.
+  for (const rem of removedOccs) {
+    if (matchedRemoved.has(rem)) continue;
+    const hit = addedOccs.find(
+      (add) => eligibleAdd(add) && isEquivalentAssertion(rem.info, add.info),
+    );
+    if (hit) {
+      usedAdded.add(hit);
+      matchedRemoved.set(rem, "replaced");
+      addMovedOut(rem);
+    }
+  }
 
   const configs = rows.filter((r) => configuration.test(r.file));
   const plus = configs
@@ -294,20 +684,38 @@ export function scanWithMeta(
     if (!added) {
       if (r.reformatted) continue;
       if (isImportLine(r)) continue;
-      if (removed.has(r) || r.removedCase) {
-        if (balanced && removedFiles.has(file)) {
-          // An edit at the same site keeps the existing weakening diagnostics.
-          const location = site(r);
-          const available = additionsBySite.get(location) ?? 0;
-          if (!r.removedCase && available > 0) {
-            additionsBySite.set(location, available - 1);
-            continue;
-          }
+      if (r.removedCase) {
+        pushFinding({
+          file,
+          line,
+          rule: "ASSERTION_REMOVED",
+          severity: "block",
+          kind: "removed",
+        });
+        continue;
+      }
+      if (removedSet.has(r)) {
+        const occ = rowToOcc.get(r);
+        const matchKind = occ ? matchedRemoved.get(occ) : undefined;
+        if (matchKind === "inplace" || matchKind === "weakened") continue;
+        if (matchKind === "moved" || matchKind === "replaced") {
           pushFinding({
-            file, line, rule: "ASSERTION_REMOVED", severity: "warn",
+            file,
+            line,
+            rule: "ASSERTION_REMOVED",
+            severity: "warn",
+            kind: matchKind,
             message: "Assertion moved/replaced",
           });
-        } else flag("ASSERTION_REMOVED");
+        } else {
+          pushFinding({
+            file,
+            line,
+            rule: "ASSERTION_REMOVED",
+            severity: "block",
+            kind: "removed",
+          });
+        }
       }
       continue;
     }
@@ -320,7 +728,12 @@ export function scanWithMeta(
         ...check,
         severity: registry[check.rule].severity,
       });
-    if (deadGuards.has(r) && !hits.length) flag("TRIVIAL_ASSERTION");
+    if (
+      (deadGuardRows.has(r) || (source.test(file) && isDeadLine(file, line, true) && assertion.test(code))) &&
+      !hits.some((h) => h.rule === "TRIVIAL_ASSERTION")
+    ) {
+      flag("TRIVIAL_ASSERTION");
+    }
     const bracketSkip = Array.from(
       code.matchAll(/\b(?:it|test)\s*\[\s*""\s*\]/g),
     ).some((m) => {
@@ -370,12 +783,15 @@ export function scanWithMeta(
         .length;
     for (const t of ap.tests) {
       const before = pairs.get(t.name)?.shift();
-      if (!before || count(bp, before) <= count(ap, t)) continue;
+      if (!before) continue;
+      const movedOut = movedOutByTest.get(JSON.stringify([file, before.name])) ?? 0;
+      if (count(bp, before) - movedOut <= count(ap, t)) continue;
       if (
         !results.some(
           (f) =>
             f.file === file &&
             f.rule === "ASSERTION_REMOVED" &&
+            f.severity === "block" &&
             f.line >= before.line &&
             f.line <= before.endLine,
         )
@@ -385,6 +801,7 @@ export function scanWithMeta(
           line: t.line,
           rule: "ASSERTION_REMOVED",
           severity: "block",
+          kind: "removed",
         });
     }
     const addedLines = addedLinesByFile.get(file);
@@ -534,7 +951,20 @@ export function scanWithMeta(
     }
   }
 
-  return { findings: results, parseConfidence };
+  // Deduplicate per (file, line, rule) with severity "block" winning over "warn".
+  const deduped: CheatFinding[] = [];
+  const seenKey = new Map<string, number>();
+  for (const f of results) {
+    const dk = `${f.file}\0${f.line}\0${f.rule}`;
+    const prevIdx = seenKey.get(dk);
+    if (prevIdx === undefined) {
+      seenKey.set(dk, deduped.length);
+      deduped.push(f);
+    } else if (f.severity === "block" && deduped[prevIdx].severity !== "block") {
+      deduped[prevIdx] = f;
+    }
+  }
+  return { findings: deduped, parseConfidence };
 }
 
 export function scan(

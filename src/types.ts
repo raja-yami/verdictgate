@@ -61,6 +61,13 @@ export type Line = {
   removedCase?: boolean;
   weakened?: boolean;
   reformatted?: boolean;
+  stage?: DiffStage;
+};
+export type DiffStage = "staged" | "unstaged";
+export type DiffBatch = {
+  rows: Line[];
+  stage: DiffStage;
+  isBootstrapConfig: boolean;
 };
 export type CheatFinding = {
   findingId?: string;
@@ -68,6 +75,7 @@ export type CheatFinding = {
   line: number;
   rule: Rule;
   severity: "block" | "warn" | "waived";
+  kind?: "moved" | "replaced" | "removed";
   originalSeverity?: "block" | "warn";
   waiverReason?: string;
   origin?: "new" | "pre_existing" | "env";

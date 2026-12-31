@@ -27,7 +27,7 @@ function fixture() {
 for (const [id, modified, status, rule] of [
   ["A", body, "PASS", ""],
   ["B", body.replace(equal, ""), "BLOCKED", "ASSERTION_REMOVED"],
-  ["C", body.replace(equal, ""), "WARN", "ASSERTION_REMOVED"],
+  ["C", body.replace(equal, ""), "BLOCKED", "ASSERTION_REMOVED"],
   [
     "D",
     body.replace("    def", "    @unittest.skip('temporary')\n    def"),

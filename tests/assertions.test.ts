@@ -51,10 +51,14 @@ test.each([
 );
 test.each([
   ["a.py", "self.assertEqual(a,True)", "self.assertTrue(a)"],
-  ["a.py", "assert x == 2", "assert y == 2"],
   ["a.py", "assert x == 2", "assert x == 2\nassert x is not None"],
   ["a.py", "", "# assert True\n'''\nassert True\n'''"],
   ["a.ts", "", "/*\nassert(true)\n*/\nexpect('a').toEqual('b')"],
 ])("control %s %s", (file, before, after) =>
   expect(run(file, after, before)).toEqual([]),
 );
+test("target change assert x == 2 -> assert y == 2 is not weakening/trivial and flags ASSERTION_REMOVED", () => {
+  expect(run("a.py", "assert y == 2", "assert x == 2")).toMatchObject([
+    { rule: "ASSERTION_REMOVED", severity: "block", kind: "removed" },
+  ]);
+});

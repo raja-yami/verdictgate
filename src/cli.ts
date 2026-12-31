@@ -15,7 +15,7 @@ import {
 } from "./cli/plan";
 import { killActiveGates } from "./gate/runner";
 import { changes, git } from "./git/diff-reader";
-import { snapshot } from "./git/scope";
+import { detectIgnoredRootConfig, snapshot } from "./git/scope";
 import { redact } from "./reporter/redact";
 import type { SchemaV2Options } from "./reporter/schema-v2";
 
@@ -48,21 +48,42 @@ async function main() {
   const ctx = resolveRepoContext(state);
   head = ctx.head;
   const {
-    sets,
+    batches,
     skipped,
     changed,
     changedFiles,
+    contextsByStage,
     fileContexts,
     addedFileMeta,
     diffSha256,
   } = changes(template("agents-snippet.md"), ctx.range);
+  const ignoredConfig =
+    !ctx.range.treeSha &&
+    !ctx.range.baseSha &&
+    !state.options.has("--config") &&
+    detectIgnoredRootConfig().detected;
+  const dirtyConfig = ctx.dirtyConfig || ignoredConfig;
   if (
-    ctx.dirtyConfig &&
-    !sets.some((rows) =>
-      rows.some((r) => /^\.verdictgate\.json$/i.test(r.file)),
+    dirtyConfig &&
+    !batches.some((b) =>
+      b.rows.some((r) => /^\.verdictgate\.json$/i.test(r.file)),
     )
-  )
-    sets.push([{ file: ".verdictgate.json", line: 1, text: "", added: true }]);
+  ) {
+    batches.push({
+      rows: [
+        {
+          file: ".verdictgate.json",
+          line: 1,
+          text: "",
+          added: true,
+          stage: "unstaged",
+        },
+      ],
+      stage: "unstaged",
+      isBootstrapConfig: false,
+    });
+  }
+  const sets = batches.map((b) => b.rows);
 
   // Preserve unborn empty-index ERROR before empty-diff short-circuit.
   if (ctx.range.treeSha && !git("ls-files", "--stage", "-z")) {
@@ -70,9 +91,9 @@ async function main() {
   }
   const emptyDiff =
     (ctx.range.treeSha || ctx.range.baseSha) &&
-    !ctx.dirtyConfig &&
+    !dirtyConfig &&
     !changedFiles.length &&
-    !sets.length;
+    !batches.length;
 
   const onSigInt = () => {
     killActiveGates();
@@ -94,6 +115,8 @@ async function main() {
       snapshotDeps,
       emptyDiff: Boolean(emptyDiff),
       hook: ctx.hook,
+      batches,
+      contextsByStage,
       sets,
       skipped,
       changed,

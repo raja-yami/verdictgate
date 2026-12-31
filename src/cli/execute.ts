@@ -9,12 +9,7 @@ import {
   loadManifest,
   saveManifest,
 } from "../gate/manifest";
-import {
-  diffStageOf,
-  git,
-  isBootstrapConfigDiff,
-  type AddedFileMeta,
-} from "../git/diff-reader";
+import { git, type AddedFileMeta } from "../git/diff-reader";
 import { captureFingerprint, type FingerprintCapture } from "../git/freshness";
 import { computePackageCoverage } from "../git/packages";
 import { detectSubmodules, type Scope } from "../git/scope";
@@ -34,6 +29,8 @@ import type {
   CheatFinding,
   Config,
   CoverageCompleteness,
+  DiffBatch,
+  DiffStage,
   EvidenceReport,
   GateResult,
   Line,
@@ -85,6 +82,8 @@ export type SnapshotCheckInput = {
   snapshotDeps?: SnapshotDepsState;
   emptyDiff: boolean;
   hook: boolean;
+  batches?: DiffBatch[];
+  contextsByStage?: Map<DiffStage, Map<string, FileContext>>;
   sets: Line[][];
   skipped: string[];
   changed: boolean;
@@ -123,23 +122,32 @@ function scanStage(
 ): ScanStageResult {
   const { sets, skipped, changedFiles, fileContexts, addedFileMeta, hook } =
     input;
+  const batches: DiffBatch[] =
+    input.batches ??
+    sets.map((rows) => ({
+      rows,
+      stage: rows[0]?.stage ?? "unstaged",
+      isBootstrapConfig: false,
+    }));
+  const contextsForStage = (stage: DiffStage): Map<string, FileContext> =>
+    input.contextsByStage?.get(stage) ?? fileContexts;
   for (let i = skipped.length - 1; i >= 0; i--)
     if (settings.allowlist.some((p) => matchGlob(p, skipped[i])))
       skipped.splice(i, 1);
   let parseConfidence: "structural" | "heuristic" = "structural";
   const scannedFiles = new Set<string>();
   const findings: CheatFinding[] = [];
-  const sourceByStage = new Map<"staged" | "unstaged", Line[]>([
+  const sourceByStage = new Map<DiffStage, Line[]>([
     ["staged", []],
     ["unstaged", []],
   ]);
-  for (const rows of sets) {
+  for (const batch of batches) {
     const fresh = new Set<string>();
     for (const [file, name] of [
       [".agents/skills/verdictgate/SKILL.md", "SKILL.md"],
       [".cursor/rules/verdictgate.mdc", "cursor-rule.mdc"],
     ]) {
-      const lines = rows.filter((r) => r.file === file);
+      const lines = batch.rows.filter((r) => r.file === file);
       if (
         lines.length &&
         lines.every((r, i) => r.added && r.line === i + 1) &&
@@ -150,32 +158,38 @@ function scanStage(
       )
         fresh.add(file);
     }
-    const filteredRows = rows.filter((r) => !fresh.has(r.file));
-    for (const row of filteredRows) {
+    const filteredBatch: DiffBatch = {
+      ...batch,
+      rows: batch.rows.filter((r) => !fresh.has(r.file)),
+    };
+    for (const row of filteredBatch.rows) {
       if (!settings.allowlist.some((p) => matchGlob(p, row.file))) {
         scannedFiles.add(row.file);
       }
     }
     if (
-      filteredRows.length &&
-      !isBootstrapConfigDiff(rows) &&
-      filteredRows.every((r) => source.test(r.file))
+      filteredBatch.rows.length &&
+      !filteredBatch.isBootstrapConfig &&
+      filteredBatch.rows.every((r) => source.test(r.file))
     ) {
-      sourceByStage.get(diffStageOf(rows))!.push(...filteredRows);
+      sourceByStage.get(filteredBatch.stage)!.push(...filteredBatch.rows);
       continue;
     }
     const res = scanWithMeta(
-      filteredRows,
+      filteredBatch.rows,
       settings.allowlist,
       settings.allowedLintDisables,
-      { fileContexts, rules: settings.rules },
+      {
+        fileContexts: contextsForStage(filteredBatch.stage),
+        rules: settings.rules,
+      },
     );
     if (res.parseConfidence === "heuristic") parseConfidence = "heuristic";
-    if (isBootstrapConfigDiff(rows)) {
+    if (filteredBatch.isBootstrapConfig) {
       for (const finding of res.findings) {
         if (
           finding.rule === "VERDICTGATE_TAMPERED" &&
-          finding.file === rows[0]?.file
+          finding.file === filteredBatch.rows[0]?.file
         ) {
           finding.severity = "warn";
           finding.message = "Bootstrap .verdictgate.json";
@@ -184,13 +198,13 @@ function scanStage(
     }
     findings.push(...res.findings);
   }
-  for (const stageRows of sourceByStage.values()) {
+  for (const [stage, stageRows] of sourceByStage.entries()) {
     if (!stageRows.length) continue;
     const res = scanWithMeta(
       stageRows,
       settings.allowlist,
       settings.allowedLintDisables,
-      { fileContexts, rules: settings.rules },
+      { fileContexts: contextsForStage(stage), rules: settings.rules },
     );
     if (res.parseConfidence === "heuristic") parseConfidence = "heuristic";
     findings.push(...res.findings);
@@ -239,7 +253,24 @@ function scanStage(
       rule: "VERDICTGATE_TAMPERED",
       severity: registry.VERDICTGATE_TAMPERED.severity,
     });
-  return { findings, parseConfidence, filesScanned: scannedFiles.size };
+  // Deduplicate EMPTY_TEST_BODY across staged/unstaged scans on the same file:line.
+  const dedupedFindings: CheatFinding[] = [];
+  const seenEmpty = new Map<string, number>();
+  for (const f of findings) {
+    if (f.rule !== "EMPTY_TEST_BODY") {
+      dedupedFindings.push(f);
+      continue;
+    }
+    const k = `${f.file}\0${f.line}\0${f.rule}`;
+    const idx = seenEmpty.get(k);
+    if (idx === undefined) {
+      seenEmpty.set(k, dedupedFindings.length);
+      dedupedFindings.push(f);
+    } else if (f.severity === "block" && dedupedFindings[idx].severity !== "block") {
+      dedupedFindings[idx] = f;
+    }
+  }
+  return { findings: dedupedFindings, parseConfidence, filesScanned: scannedFiles.size };
 }
 
 type GateStageResult = {

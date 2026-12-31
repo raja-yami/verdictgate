@@ -1,3 +1,4 @@
+import { validateConfigData } from "../../config";
 import { registry, configuration } from "../registry";
 export function weakened(
   file: string,
@@ -102,48 +103,151 @@ export function excludedSource(before: string, after: string) {
   return targets(after).some((x) => !prior.includes(x));
 }
 
+const inlineNodeEval = /\bnode\s+(?:-e|--eval)(?:\s+|=)/i;
+
+function isBootstrapGate(gate: unknown): boolean {
+  if (!gate || typeof gate !== "object" || Array.isArray(gate)) return false;
+  const g = gate as Record<string, unknown>;
+  if ("enabled" in g || "disabled" in g) return false;
+  if ("paths" in g && (!Array.isArray(g.paths) || g.paths.length !== 0))
+    return false;
+  if (
+    "packages" in g &&
+    (!Array.isArray(g.packages) || g.packages.length !== 0)
+  )
+    return false;
+  if (typeof g.name !== "string" || !g.name.trim()) return false;
+  if (typeof g.cmd !== "string" || !g.cmd.trim()) return false;
+  if (suspectScript(g.cmd) || inlineNodeEval.test(g.cmd)) return false;
+  return true;
+}
+
 export function isBootstrapVerdictConfig(after: string): boolean {
-  let config: unknown;
+  let raw: unknown;
   try {
-    config = JSON.parse(after);
+    raw = JSON.parse(after);
   } catch {
     return false;
   }
-  if (!config || typeof config !== "object" || Array.isArray(config))
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const proto = Object.getPrototypeOf(raw);
+  if (proto !== Object.prototype && proto !== null) return false;
+
+  const obj = raw as Record<string, unknown>;
+  if (Object.keys(obj).some((k) => /^semantic/i.test(k))) return false;
+
+  try {
+    validateConfigData(raw, ".verdictgate.json");
+  } catch {
+    return false;
+  }
+
+  if (
+    Object.hasOwn(obj, "testCommand") &&
+    (typeof obj.testCommand !== "string" ||
+      !obj.testCommand.trim() ||
+      suspectScript(obj.testCommand) ||
+      inlineNodeEval.test(obj.testCommand))
+  )
     return false;
 
-  const { waivers, gates, rules } = config as Record<string, unknown>;
-  if (waivers !== undefined && (!Array.isArray(waivers) || waivers.length))
-    return false;
   if (
-    gates !== undefined &&
-    (!Array.isArray(gates) ||
-      !gates.some(
-        (gate) =>
-          gate?.category === "test" &&
-          typeof gate.name === "string" &&
-          gate.name.trim() &&
-          typeof gate.cmd === "string" &&
-          gate.cmd.trim() &&
-          !("enabled" in gate) &&
-          !("disabled" in gate) &&
-          (gate.paths === undefined ||
-            (Array.isArray(gate.paths) && gate.paths.length === 0)),
-      ))
+    Object.hasOwn(obj, "allowlist") &&
+    (!Array.isArray(obj.allowlist) || obj.allowlist.length !== 0)
   )
     return false;
+
   if (
-    rules !== undefined &&
-    (!rules ||
-      typeof rules !== "object" ||
-      Array.isArray(rules) ||
-      Object.entries(rules).some(
-        ([rule, severity]) =>
-          !Object.hasOwn(registry, rule) ||
-          !["block", "warn", "off"].includes(severity),
-      ))
+    Object.hasOwn(obj, "allowedLintDisables") &&
+    (!Array.isArray(obj.allowedLintDisables) ||
+      obj.allowedLintDisables.length !== 0)
   )
     return false;
+
+  if (
+    Object.hasOwn(obj, "waivers") &&
+    (!Array.isArray(obj.waivers) || obj.waivers.length !== 0)
+  )
+    return false;
+
+  if (Object.hasOwn(obj, "rules")) {
+    if (!obj.rules || typeof obj.rules !== "object" || Array.isArray(obj.rules))
+      return false;
+    const rank: Record<string, number> = { off: 0, warn: 1, block: 2 };
+    for (const [rule, severity] of Object.entries(
+      obj.rules as Record<string, unknown>,
+    )) {
+      if (!Object.hasOwn(registry, rule)) return false;
+      const defaultSeverity = registry[rule as keyof typeof registry].severity;
+      if (
+        typeof severity !== "string" ||
+        !(severity in rank) ||
+        rank[severity] < rank[defaultSeverity]
+      )
+        return false;
+    }
+  }
+
+  if (Object.hasOwn(obj, "manifest")) {
+    if (
+      !obj.manifest ||
+      typeof obj.manifest !== "object" ||
+      Array.isArray(obj.manifest)
+    )
+      return false;
+    const m = obj.manifest as Record<string, unknown>;
+    if (m.enforce === false || m.scope === "selected") return false;
+  }
+
+  if (Object.hasOwn(obj, "hygiene")) {
+    if (
+      !obj.hygiene ||
+      typeof obj.hygiene !== "object" ||
+      Array.isArray(obj.hygiene)
+    )
+      return false;
+    const h = obj.hygiene as Record<string, unknown>;
+    if (
+      Object.hasOwn(h, "maxBinaryBytes") &&
+      (!Number.isInteger(h.maxBinaryBytes) ||
+        (h.maxBinaryBytes as number) < 1 ||
+        (h.maxBinaryBytes as number) > 524288)
+    )
+      return false;
+  }
+
+  if (Object.hasOwn(obj, "coverage")) {
+    if (
+      !obj.coverage ||
+      typeof obj.coverage !== "object" ||
+      Array.isArray(obj.coverage)
+    )
+      return false;
+    const c = obj.coverage as Record<string, unknown>;
+    if (c.requireChangedPackages === false) return false;
+  }
+
+  if (
+    Object.hasOwn(obj, "requiredGates") &&
+    (!Array.isArray(obj.requiredGates) || !obj.requiredGates.includes("test"))
+  )
+    return false;
+
+  if (Object.hasOwn(obj, "gates")) {
+    if (
+      !Array.isArray(obj.gates) ||
+      obj.gates.length === 0 ||
+      !obj.gates.some(
+        (g) =>
+          g &&
+          typeof g === "object" &&
+          (g as Record<string, unknown>).category === "test",
+      ) ||
+      !obj.gates.every(isBootstrapGate)
+    )
+      return false;
+  }
+
   return verdictConfigWeakened("", after).length === 0;
 }
 

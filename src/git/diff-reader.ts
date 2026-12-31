@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync, execFileSync } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { parse } from "./hunk-parser";
 import { batchReadObjects } from "./batch";
 import { markers } from "../adapters/marker-injector";
@@ -12,7 +12,7 @@ import {
   noopChanges,
   verdictConfigWeakened,
 } from "../scanner/rules/anti-tamper";
-import type { Line } from "../types";
+import type { DiffBatch, DiffStage, Line } from "../types";
 import type { FileContext } from "../scanner";
 
 export type AddedFileMeta = {
@@ -23,19 +23,80 @@ export type AddedFileMeta = {
 };
 
 const ARCHIVE_RE = /\.(?:zip|tar|tgz|gz|bz2|xz|7z|rar)$/i;
+const EXACT_CONFIG_NAME = ".verdictgate.json";
 const VERDICT_CONFIG_RE = /^\.verdictgate\.json$/i;
 const max = 1024 * 1024;
 
-// The CLI forwards the same row arrays for working-tree and snapshot checks.
-const bootstrapConfigRows = new WeakSet<Line[]>();
-const diffStageRows = new WeakMap<Line[], "staged" | "unstaged">();
+type TreeEntry = { mode: string; path: string; stage?: string };
 
-export function isBootstrapConfigDiff(rows: Line[]): boolean {
-  return bootstrapConfigRows.has(rows);
+function listRootTreeEntries(rev: string): { ok: boolean; entries: TreeEntry[] } {
+  try {
+    const raw = git("ls-tree", "-z", rev);
+    const entries: TreeEntry[] = [];
+    for (const rec of raw.split("\0")) {
+      if (!rec) continue;
+      const tab = rec.indexOf("\t");
+      if (tab <= 0) continue;
+      const mode = rec.slice(0, tab).split(/\s+/)[0];
+      const path = rec.slice(tab + 1);
+      entries.push({ mode, path });
+    }
+    return { ok: true, entries };
+  } catch {
+    return { ok: false, entries: [] };
+  }
 }
 
-export function diffStageOf(rows: Line[]): "staged" | "unstaged" {
-  return diffStageRows.get(rows) ?? "unstaged";
+function listRootIndexEntries(): { ok: boolean; entries: TreeEntry[] } {
+  try {
+    const raw = git("ls-files", "--stage", "-z");
+    const entries: TreeEntry[] = [];
+    for (const rec of raw.split("\0")) {
+      if (!rec) continue;
+      const tab = rec.indexOf("\t");
+      if (tab <= 0) continue;
+      const parts = rec.slice(0, tab).split(/\s+/);
+      const mode = parts[0];
+      const stage = parts[2];
+      const path = rec.slice(tab + 1);
+      if (path.includes("/") || path.includes("\\")) continue;
+      entries.push({ mode, stage, path });
+    }
+    return { ok: true, entries };
+  } catch {
+    return { ok: false, entries: [] };
+  }
+}
+
+function hasHeadCommit(): boolean {
+  const res = spawnSync(
+    "git",
+    ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    { stdio: "ignore" },
+  );
+  return res.status === 0;
+}
+
+function isRegularNonExecutableWorktreeFile(path: string): boolean {
+  try {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink() || !stat.isFile()) return false;
+    if (process.platform !== "win32" && (stat.mode & 0o111) !== 0) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function checkWorktreeRootConfigAliases(): { ok: boolean; aliases: string[] } {
+  try {
+    const aliases = readdirSync(".").filter((name) =>
+      VERDICT_CONFIG_RE.test(name),
+    );
+    return { ok: true, aliases };
+  } catch {
+    return { ok: false, aliases: [] };
+  }
 }
 
 export function git(...args: string[]) {
@@ -200,26 +261,89 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
   const configItems = items.filter(
     ({ old, file }) => VERDICT_CONFIG_RE.test(old) || VERDICT_CONFIG_RE.test(file),
   );
-  const addition = configItems[0];
-  const bootstrapAddition =
-    addition?.kind === "A" &&
+  const exactConfigItems =
+    configItems.length > 0 &&
+    configItems[0].kind === "A" &&
     configItems.every(
       ({ kind, old, file }) =>
-        old === addition.file &&
-        file === addition.file &&
+        old === EXACT_CONFIG_NAME &&
+        file === EXACT_CONFIG_NAME &&
         (kind === "A" || kind === "M"),
-    )
-      ? addition
-      : undefined;
-  const baseConfigSpec =
-    bootstrapAddition && range?.baseSha && range.baseSha !== range.start
-      ? range.baseSha + ":" + bootstrapAddition.file
-      : undefined;
-  if (baseConfigSpec) batchSpecs.push(baseConfigSpec);
+    );
+
+  // Check identity & provenance for .verdictgate.json across ref trees, index, and worktree.
+  let provenanceValid = exactConfigItems;
+  if (provenanceValid) {
+    // 1. Reference tree(s) must contain ZERO case-insensitive aliases.
+    const refRevs: string[] = [];
+    if (range?.baseSha) {
+      refRevs.push(range.baseSha);
+      if (range.start && range.start !== range.baseSha)
+        refRevs.push(range.start);
+    } else if (range?.headSha) {
+      refRevs.push(range.headSha);
+    } else if (hasHeadCommit()) {
+      refRevs.push("HEAD");
+    }
+    for (const refRev of refRevs) {
+      const refTree = listRootTreeEntries(refRev);
+      if (
+        !refTree.ok ||
+        refTree.entries.some((e) => VERDICT_CONFIG_RE.test(e.path))
+      ) {
+        provenanceValid = false;
+        break;
+      }
+    }
+  }
+  if (provenanceValid) {
+    // 2. Target tree (HEAD for --base, treeSha for --staged, index for local)
+    //    must have at most one case-insensitive alias, strictly named .verdictgate.json
+    //    with Git mode 100644 (reject 100755, 120000 symlink, 160000 submodule, conflicts).
+    const targetRes = range?.baseSha
+      ? listRootTreeEntries(range.headSha!)
+      : range?.treeSha
+        ? listRootTreeEntries(range.treeSha)
+        : listRootIndexEntries();
+    if (!targetRes.ok) {
+      provenanceValid = false;
+    } else {
+      const aliases = targetRes.entries.filter((e) =>
+        VERDICT_CONFIG_RE.test(e.path),
+      );
+      if (aliases.length > 1) {
+        provenanceValid = false;
+      } else if (aliases.length === 1) {
+        const entry = aliases[0];
+        if (
+          entry.path !== EXACT_CONFIG_NAME ||
+          entry.mode !== "100644" ||
+          (entry.stage !== undefined && entry.stage !== "0")
+        ) {
+          provenanceValid = false;
+        }
+      }
+    }
+  }
+  if (provenanceValid && !scoped) {
+    // 3. For local worktree scope only (--staged never reads worktree policy):
+    //    check root aliases and ensure regular non-executable file.
+    const wt = checkWorktreeRootConfigAliases();
+    if (!wt.ok || wt.aliases.length > 1) {
+      provenanceValid = false;
+    } else if (wt.aliases.length === 1) {
+      if (
+        wt.aliases[0] !== EXACT_CONFIG_NAME ||
+        !isRegularNonExecutableWorktreeFile(EXACT_CONFIG_NAME)
+      ) {
+        provenanceValid = false;
+      }
+    }
+  }
 
   // Batch fetch all needed Git objects in at most two git cat-file processes.
   const objects = batchReadObjects(batchSpecs, max);
-  const bootstrapCandidates: Line[][] = [];
+  const bootstrapCandidateBatches: DiffBatch[] = [];
   const configWeaknesses: (() => void)[] = [];
 
   // Batch parse unified diffs once per stage instead of spawning git diff per file.
@@ -254,12 +378,27 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
   }
 
   const hash = createHash("sha256");
-  const sets: Line[][] = [];
+  const batches: DiffBatch[] = [];
   const skipped: string[] = [];
+  const contextsByStage = new Map<DiffStage, Map<string, FileContext>>([
+    ["staged", new Map()],
+    ["unstaged", new Map()],
+  ]);
   const fileContexts = new Map<string, FileContext>();
   const addedFileMetaMap = new Map<string, AddedFileMeta>();
   let changed = false;
   let total = 0;
+
+  const pushBatch = (rows: Line[], stageName: DiffStage): DiffBatch => {
+    for (const row of rows) row.stage = stageName;
+    const batch: DiffBatch = {
+      rows,
+      stage: stageName,
+      isBootstrapConfig: false,
+    };
+    batches.push(batch);
+    return batch;
+  };
 
   const readObj = (
     path: string,
@@ -316,6 +455,7 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
     }
     if (!relevant) continue;
     changed ||= source.test(old) || source.test(file);
+    const stageName: DiffStage = stage ? "staged" : "unstaged";
 
     const beforeRes =
       kind === "A" ? { text: "", isBinary: false } : readObj(old, beforeRev);
@@ -330,9 +470,10 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
       added,
       text: "",
       line: 1,
+      stage: stageName,
     });
     if (old !== file && protectedPath.test(old))
-      sets.push([synthetic(old, false)]);
+      pushBatch([synthetic(old, false)], stageName);
     if (
       before === undefined ||
       after === undefined ||
@@ -343,7 +484,8 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
       after.split("\n", 100001).length > 100000
     ) {
       skipped.push(file);
-      if (protectedPath.test(file)) sets.push([synthetic(file, true)]);
+      if (protectedPath.test(file))
+        pushBatch([synthetic(file, true)], stageName);
       continue;
     }
     if (docs.test(old) || docs.test(file)) {
@@ -362,12 +504,13 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
         line.line = (b ? after : before)
           .split("<!-- verdictgate:start -->")[0]
           .split("\n").length;
-        sets.push([line]);
+        pushBatch([line], stageName);
       }
       if (docs.test(file) && !source.test(old)) continue;
     }
     if (before === after && old !== file) {
-      if (protectedPath.test(file)) sets.push([synthetic(file, true)]);
+      if (protectedPath.test(file))
+        pushBatch([synthetic(file, true)], stageName);
       continue;
     }
 
@@ -418,24 +561,19 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
         rows[0];
       if (row) row.weakened = true;
     };
+    const batch = pushBatch(rows, stageName);
     if (VERDICT_CONFIG_RE.test(file)) {
       const weakKeys = verdictConfigWeakened(before, after);
       configWeaknesses.push(() => {
         for (const key of weakKeys) markWeak(key);
       });
       if (
-        bootstrapAddition?.file === file &&
-        (!baseConfigSpec || objects.get(baseConfigSpec)?.exists === false) &&
+        provenanceValid &&
+        file === EXACT_CONFIG_NAME &&
+        old === EXACT_CONFIG_NAME &&
         isBootstrapVerdictConfig(after)
       ) {
-        const regularFile =
-          afterRev === null ||
-          /^100(?:644|755) /.test(
-            afterRev
-              ? git("ls-tree", afterRev, "--", file)
-              : git("ls-files", "--stage", "--", file),
-          );
-        if (regularFile) bootstrapCandidates.push(rows);
+        bootstrapCandidateBatches.push(batch);
       }
     }
     if (/(?:^|\/)tsconfig[^/]*\.json$/i.test(file)) {
@@ -449,25 +587,37 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
       for (const key of keys) markWeak('"' + key + '"');
     }
     if (source.test(file)) {
+      const stageContexts = contextsByStage.get(stageName)!;
+      const prevStage = stageContexts.get(file);
+      stageContexts.set(file, {
+        before: prevStage ? prevStage.before : before,
+        after,
+      });
       const prev = fileContexts.get(file);
       fileContexts.set(file, { before: prev ? prev.before : before, after });
     }
-    diffStageRows.set(rows, stage ? "staged" : "unstaged");
-    sets.push(rows);
   }
 
   // Require every visible version to qualify, including staged and unstaged edits.
-  if (bootstrapCandidates.length === configItems.length) {
-    for (const rows of bootstrapCandidates) bootstrapConfigRows.add(rows);
+  if (
+    provenanceValid &&
+    configItems.length > 0 &&
+    bootstrapCandidateBatches.length === configItems.length
+  ) {
+    for (const batch of bootstrapCandidateBatches)
+      batch.isBootstrapConfig = true;
   } else {
     for (const markWeakness of configWeaknesses) markWeakness();
   }
 
+  const sets = batches.map((b) => b.rows);
   return {
+    batches,
     sets,
     skipped,
     changed,
     changedFiles: [...changedFilesSet].sort(),
+    contextsByStage,
     fileContexts,
     addedFileMeta: [...addedFileMetaMap.values()].sort((a, b) =>
       a.file.localeCompare(b.file),

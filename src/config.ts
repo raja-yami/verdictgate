@@ -184,20 +184,29 @@ function validateRules(raw: unknown): boolean {
   return true;
 }
 
-export function config(external?: string): Config {
-  const path = external ?? ".verdictgate.json";
-  let data;
+function cloneConfigInput(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
   try {
-    data =
-      external !== undefined || existsSync(path)
-        ? JSON.parse(readFileSync(path, "utf8"))
-        : {};
-  } catch (e) {
+    return structuredClone(value);
+  } catch {
+    if (Array.isArray(value)) return value.map(cloneConfigInput);
+    const copy: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) copy[k] = cloneConfigInput(v);
+    return copy;
+  }
+}
+
+export function validateConfigData(
+  raw: unknown,
+  path = ".verdictgate.json",
+): Config {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw Error("Invalid " + path);
+  }
+  const data = cloneConfigInput(raw) as Record<string, unknown>;
+  if (Object.keys(data).some((k) => /^semantic/i.test(k))) {
     throw Error(
-      "Cannot read config " +
-        basename(path) +
-        ": " +
-        (e instanceof SyntaxError ? "invalid JSON" : String(e)),
+      "Semantic cloud options are not allowed in .verdictgate.json; pass --semantic or --semantic-dry-run via CLI",
     );
   }
   const result = {
@@ -206,19 +215,6 @@ export function config(external?: string): Config {
     ...data,
   };
   if (
-    data &&
-    typeof data === "object" &&
-    !Array.isArray(data) &&
-    Object.keys(data).some((k) => /^semantic/i.test(k))
-  ) {
-    throw Error(
-      "Semantic cloud options are not allowed in .verdictgate.json; pass --semantic or --semantic-dry-run via CLI",
-    );
-  }
-  if (
-    !data ||
-    typeof data !== "object" ||
-    Array.isArray(data) ||
     Object.keys(data).some((k) => !allowedKeys.includes(k)) ||
     !Array.isArray(result.allowlist) ||
     !result.allowlist.every(
@@ -270,7 +266,8 @@ export function config(external?: string): Config {
         Object.keys(result.hygiene).some((k) => k !== "maxBinaryBytes") ||
         ("maxBinaryBytes" in result.hygiene &&
           result.hygiene.maxBinaryBytes !== undefined &&
-          (!Number.isInteger(result.hygiene.maxBinaryBytes) ||
+          (typeof result.hygiene.maxBinaryBytes !== "number" ||
+            !Number.isInteger(result.hygiene.maxBinaryBytes) ||
             result.hygiene.maxBinaryBytes < 0)))) ||
     ("manifest" in result &&
       result.manifest !== undefined &&
@@ -294,4 +291,23 @@ export function config(external?: string): Config {
   )
     throw Error("Invalid " + path);
   return result;
+}
+
+export function config(external?: string): Config {
+  const path = external ?? ".verdictgate.json";
+  let data: unknown;
+  try {
+    data =
+      external !== undefined || existsSync(path)
+        ? JSON.parse(readFileSync(path, "utf8"))
+        : {};
+  } catch (e) {
+    throw Error(
+      "Cannot read config " +
+        basename(path) +
+        ": " +
+        (e instanceof SyntaxError ? "invalid JSON" : String(e)),
+    );
+  }
+  return validateConfigData(data, path);
 }
