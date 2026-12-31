@@ -8,8 +8,18 @@ import { capture } from "./log";
 import { failureIds, distill } from "../reporter/distiller";
 import { metrics, zero } from "./zero-test-guard";
 import { parseStructuredReport } from "./parsers";
+import {
+  RETRY_DELAYS_MS,
+  canRetry,
+  classifyFailure,
+  type FailureFacts,
+} from "./failure";
 import type { GateResult, ReportFormat } from "../types";
-import { categoryOf, type Step } from "./stack-detector";
+import {
+  categoryOf,
+  primaryExecutableForCommand,
+  type Step,
+} from "./stack-detector";
 
 export type RunOptions = {
   cwd?: string;
@@ -18,6 +28,7 @@ export type RunOptions = {
   reportFormat?: ReportFormat;
   reportPath?: string | null;
   snapshotMode?: boolean;
+  retries?: number;
 };
 
 function isBareSpecifier(spec: string): boolean {
@@ -69,6 +80,52 @@ export function detectSnapshotMissingDep(output: string): string | null {
   return null;
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function isConfirmedShellMissing(
+  exit: number | null,
+  stderrOrLog: string,
+  cmd: string,
+  cwd: string | undefined,
+  native: Step["native"] | undefined,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (native) return false;
+  if (exit === null || exit === 0) return false;
+  const isWin = platform === "win32";
+  const codeMatches = isWin ? exit === 9009 || exit === 1 : exit === 127;
+  if (!codeMatches) return false;
+  const candidates = primaryExecutableForCommand(cmd, cwd);
+  if (!candidates.length) return false;
+  const lines = stderrOrLog.split(/\r?\n/);
+  for (const name of candidates) {
+    const escaped = escapeRegExp(name);
+    if (isWin) {
+      const re = new RegExp(
+        `^'${escaped}' is not recognized as an internal or external command`,
+        "i",
+      );
+      if (lines.some((l) => re.test(l.trim()))) return true;
+    } else {
+      const posixStdRe = new RegExp(
+        `^(?:[^:\\n]+:\\s*)?(?:(?:line\\s+)?\\d+:\\s*)?${escaped}:\\s*(?:command )?not found\\s*$`,
+        "i",
+      );
+      const zshRe = new RegExp(
+        `^(?:[^:\\n]+:\\s*)?command not found:\\s*${escaped}\\s*$`,
+        "i",
+      );
+      if (lines.some((line) => {
+        const text = line.trim();
+        return posixStdRe.test(text) || zshRe.test(text);
+      })) return true;
+    }
+  }
+  return false;
+}
+
 function buildChildEnv(cwd?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, CI: "true", NO_COLOR: "1" };
   if (cwd) {
@@ -85,11 +142,13 @@ function buildChildEnv(cwd?: string): NodeJS.ProcessEnv {
   return env;
 }
 
-function reportSignature(fullPath: string): {
+type ReportSignature = {
   exists: boolean;
   mtimeMs: number;
   sha256: string;
-} {
+};
+
+function reportSignature(fullPath: string): ReportSignature {
   if (!existsSync(fullPath)) return { exists: false, mtimeMs: 0, sha256: "" };
   try {
     const st = statSync(fullPath);
@@ -104,7 +163,9 @@ function reportSignature(fullPath: string): {
   }
 }
 
+let cancelGeneration = 0;
 const activeGateKillers = new Set<() => void>();
+const activeSleepCancels = new Set<() => void>();
 
 function killProcessTree(child: ChildProcess): void {
   if (!child.pid) return;
@@ -127,6 +188,15 @@ function killProcessTree(child: ChildProcess): void {
 }
 
 export function killActiveGates(): void {
+  cancelGeneration++;
+  for (const cancelSleep of [...activeSleepCancels]) {
+    try {
+      cancelSleep();
+    } catch {
+      // best-effort cancel of retry sleep
+    }
+  }
+  activeSleepCancels.clear();
   for (const killer of [...activeGateKillers]) {
     try {
       killer();
@@ -137,126 +207,235 @@ export function killActiveGates(): void {
   activeGateKillers.clear();
 }
 
-export function run(
+function sleepInterruptible(
+  ms: number,
+  gen: number,
+): Promise<"elapsed" | "cancelled"> {
+  if (cancelGeneration !== gen) return Promise.resolve("cancelled");
+  return new Promise((resolve) => {
+    const cancel = () => {
+      clearTimeout(t);
+      activeSleepCancels.delete(cancel);
+      resolve("cancelled");
+    };
+    const t = setTimeout(() => {
+      activeSleepCancels.delete(cancel);
+      resolve(cancelGeneration !== gen ? "cancelled" : "elapsed");
+    }, ms);
+    activeSleepCancels.add(cancel);
+  });
+}
+
+type AttemptOutcome = {
+  result: GateResult;
+  facts: FailureFacts;
+  cancelled: boolean;
+};
+
+function runOnce(
   name: string,
   cmd: string,
-  timeout: number,
-  _changed: boolean,
-  strict = false,
-  category = categoryOf(name),
-  native?: Step["native"],
-  opts?: RunOptions,
-): Promise<GateResult> {
-  const start = Date.now();
-  const baseCwd = opts?.cwd ?? process.cwd();
-  const fullReportPath = opts?.reportPath
-    ? contained(opts.repoRoot ?? process.cwd(), baseCwd, opts.reportPath)
-    : undefined;
-  const preReport = fullReportPath
-    ? reportSignature(fullReportPath)
-    : undefined;
+  remainingTimeoutMs: number,
+  strict: boolean,
+  category: GateResult["category"],
+  native: Step["native"] | undefined,
+  opts: RunOptions | undefined,
+  baseCwd: string,
+  fullReportPath: string | undefined,
+  preReport: ReportSignature | undefined,
+  attempt: number,
+  overallStart: number,
+  gen: number,
+): Promise<AttemptOutcome> {
+  const pkgField = opts?.packages ? { packages: opts.packages } : {};
 
-  return new Promise((resolveRun, reject) => {
+  return new Promise((resolveAttempt) => {
     const win = process.platform === "win32";
-    const child = spawn(native?.program ?? cmd, native?.args ?? [], {
-      shell: !native,
-      detached: !win,
-      windowsHide: true,
-      cwd: opts?.cwd,
-      stdio: ["pipe", "pipe", "pipe"],
-      env: buildChildEnv(opts?.cwd),
-    });
-    const killer = () => killProcessTree(child);
-    activeGateKillers.add(killer);
-    child.stdin.on("error", (err) => {
-      if ((err as NodeJS.ErrnoException).code !== "EPIPE") reject(err);
-    });
-    child.stdin.end(native?.input);
-    let timed = false;
-    const outputLog = capture();
-    child.stdout
-      .setEncoding("utf8")
-      .on("data", (v) => outputLog.record(v, "stdout"));
-    child.stderr
-      .setEncoding("utf8")
-      .on("data", (v) => outputLog.record(v, "stderr"));
+    let child: ChildProcess;
     let settled = false;
-    const finishTimeout = () => {
+    let spawnConfirmed = false;
+    let timed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let reapTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = (killer?: () => void) => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (reapTimer) {
+        clearTimeout(reapTimer);
+        reapTimer = undefined;
+      }
+      if (killer) activeGateKillers.delete(killer);
+    };
+
+    const settle = (outcome: AttemptOutcome, killer?: () => void) => {
       if (settled) return;
       settled = true;
-      activeGateKillers.delete(killer);
-      resolveRun({
-        name,
-        category,
-        ...(opts?.packages ? { packages: opts.packages } : {}),
-        durationMs: Date.now() - start,
-        exit: null,
-        error: "TIMEOUT",
-      });
+      cleanup(killer);
+      resolveAttempt(outcome);
     };
-    const timer = setTimeout(() => {
+
+    const makeResult = (
+      partial: Omit<
+        GateResult,
+        | "name"
+        | "category"
+        | "durationMs"
+        | "attempts"
+        | "failureKind"
+        | "exitCodeSigned"
+        | "exitCodeLabel"
+        | "signal"
+        | "infraFailure"
+      >,
+      facts: FailureFacts,
+    ): AttemptOutcome => {
+      const cls = classifyFailure(facts);
+      return {
+        cancelled: facts.cancelled,
+        facts,
+        result: {
+          name,
+          category,
+          ...pkgField,
+          durationMs: Math.round(performance.now() - overallStart),
+          attempts: attempt,
+          ...partial,
+          failureKind: cls.failureKind,
+          exitCodeSigned: cls.exitCodeSigned,
+          exitCodeLabel: cls.exitCodeLabel,
+          signal: cls.signal,
+          infraFailure: cls.infraFailure,
+        },
+      };
+    };
+
+    try {
+      child = spawn(native?.program ?? cmd, native?.args ?? [], {
+        shell: !native,
+        detached: !win,
+        windowsHide: true,
+        cwd: opts?.cwd,
+        stdio: ["pipe", "pipe", "pipe"],
+        env: buildChildEnv(opts?.cwd),
+      });
+    } catch (err) {
+      const { code, syscall } = (err as NodeJS.ErrnoException | null) ?? {};
+      const msg = err instanceof Error ? err.message : String(err);
+      const facts: FailureFacts = {
+        phase: "spawn",
+        spawnConfirmed: false,
+        timedOut: false,
+        cancelled: cancelGeneration !== gen,
+        signal: null,
+        exit: null,
+        errnoCode: typeof code === "string" && code ? code : null,
+        errnoSource: "spawn_throw",
+        syscall: typeof syscall === "string" && syscall ? syscall : null,
+        runnerError: `INFRA: ${msg}`,
+        hasTestFailureEvidence: false,
+        diagnosisSource: "spawn_error",
+      };
+      settle(makeResult({ exit: null, error: `INFRA: ${msg}` }, facts));
+      return;
+    }
+
+    const killer = () => killProcessTree(child);
+    activeGateKillers.add(killer);
+
+    const outputLog = capture();
+
+    // Register spawn/error/close listeners BEFORE writing to stdin.
+    child.once("spawn", () => {
+      spawnConfirmed = true;
+    });
+
+    child.stdout?.setEncoding("utf8").on("data", (v) => outputLog.record(v, "stdout"));
+    child.stderr?.setEncoding("utf8").on("data", (v) => outputLog.record(v, "stderr"));
+
+    const finishTimeout = () => {
+      const facts: FailureFacts = {
+        phase: "running",
+        spawnConfirmed,
+        timedOut: true,
+        cancelled: cancelGeneration !== gen,
+        signal: null,
+        exit: null,
+        errnoCode: null,
+        runnerError: "TIMEOUT",
+        hasTestFailureEvidence: false,
+        diagnosisSource: "timer",
+      };
+      settle(makeResult({ exit: null, error: "TIMEOUT" }, facts), killer);
+    };
+
+    timer = setTimeout(() => {
       timed = true;
       killProcessTree(child);
       activeGateKillers.delete(killer);
-      child.stdout.destroy();
-      child.stderr.destroy();
-      // Wait briefly for the process tree to reap before resolving so grandchildren cannot outlive timeout.
-      const reapTimer = setTimeout(finishTimeout, 500);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      // Wait briefly for the process tree to reap before resolving.
+      reapTimer = setTimeout(finishTimeout, 500);
       child.once("close", () => {
-        clearTimeout(reapTimer);
+        if (reapTimer) {
+          clearTimeout(reapTimer);
+          reapTimer = undefined;
+        }
         finishTimeout();
       });
-    }, timeout);
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      activeGateKillers.delete(killer);
-      reject(e);
+    }, Math.max(0, remainingTimeoutMs));
+
+    child.on("error", (err) => {
+      if (timed) return;
+      const { code, syscall } = (err as NodeJS.ErrnoException | null) ?? {};
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!spawnConfirmed && !child.pid) {
+        const facts: FailureFacts = {
+          phase: "spawn",
+          spawnConfirmed: false,
+          timedOut: false,
+          cancelled: cancelGeneration !== gen,
+          signal: null,
+          exit: null,
+          errnoCode: typeof code === "string" && code ? code : null,
+          errnoSource: "child_error_event",
+          syscall: typeof syscall === "string" && syscall ? syscall : null,
+          runnerError: `INFRA: ${msg}`,
+          hasTestFailureEvidence: false,
+          diagnosisSource: "spawn_error",
+        };
+        settle(makeResult({ exit: null, error: `INFRA: ${msg}` }, facts), killer);
+      } else {
+        const facts: FailureFacts = {
+          phase: "internal",
+          spawnConfirmed: true,
+          timedOut: false,
+          cancelled: cancelGeneration !== gen,
+          signal: null,
+          exit: null,
+          errnoCode: code ? String(code) : null,
+          runnerError: `INFRA: ${msg}`,
+          hasTestFailureEvidence: false,
+          diagnosisSource: "internal",
+          internalInfra: true,
+        };
+        if (!settled) killProcessTree(child);
+        settle(makeResult({ exit: null, error: `INFRA: ${msg}` }, facts), killer);
+      }
     });
-    child.on("close", (exit) => {
+
+    child.on("close", (exit, signal) => {
+      if (timed) return;
       try {
-        clearTimeout(timer);
-        activeGateKillers.delete(killer);
-        if (timed) return;
         const {
           log,
           evidence: output,
           overflow,
           truncated,
         } = outputLog.finish();
-        if (
-          exit === 127 ||
-          exit === 9009 ||
-          (exit !== 0 &&
-            /is not recognized as an internal or external command|command not found/i.test(
-              log,
-            ))
-        ) {
-          resolveRun({
-            name,
-            category,
-            ...(opts?.packages ? { packages: opts.packages } : {}),
-            exit,
-            durationMs: Date.now() - start,
-            error: opts?.snapshotMode
-              ? `INFRA: Snapshot runner "${cmd}" unavailable; install local deps`
-              : "INFRA: " + cmd + " unavailable " + distill(log),
-          });
-          return;
-        }
-        if (opts?.snapshotMode && exit !== 0) {
-          const missingDep = detectSnapshotMissingDep(log || output);
-          if (missingDep) {
-            resolveRun({
-              name,
-              category,
-              ...(opts?.packages ? { packages: opts.packages } : {}),
-              exit,
-              durationMs: Date.now() - start,
-              error: `INFRA: Missing snapshot dep "${missingDep}"; sync local deps`,
-            });
-            return;
-          }
-        }
 
         const test = category === "test";
         const reportFormat = opts?.reportFormat ?? "auto";
@@ -286,7 +465,6 @@ export function run(
             }
           }
         } else if (test && reportFormat !== "text") {
-          // Parse structured TAP/JUnit once (never concatenate evidence + log or suites double-count).
           const parsed =
             parseStructuredReport(reportFormat, log) ??
             parseStructuredReport(reportFormat, output);
@@ -302,7 +480,6 @@ export function run(
                 (textMetrics.emptySuite && !parsed.emptySuite) ||
                 textMetrics.testsFailed > parsed.testsFailed)
             ) {
-              // Defer to multi-suite text metrics (e.g. Node 20 TAP chained with another runner).
               structured = undefined;
             } else {
               structured = parsed;
@@ -373,40 +550,254 @@ export function run(
             : (textFailures ?? {})
           : {};
 
-        resolveRun({
-          name,
-          category,
-          ...(opts?.packages ? { packages: opts.packages } : {}),
-          durationMs: Date.now() - start,
+        const hasTestFailureEvidence = Boolean(
+          (stats?.testsFailed ?? 0) > 0 ||
+            (failInfo.failedTestIds?.length ?? 0) > 0 ||
+            (failInfo.errorTestIds?.length ?? 0) > 0 ||
+            (error &&
+              /^(?:FAILED_TESTS|ZERO_TESTS|STALE_REPORT_FILE|PARTIAL_TEST_OUTPUT|UNVERIFIED_TEST_OUTPUT|SKIPPED_OR_EXPECTED_FAILURES)$/.test(
+                error,
+              )),
+        );
+        const hasAnyTestOutput = Boolean(
+          stats && (stats.suitesDetected > 0 || stats.testsRan > 0),
+        );
+
+        const combinedLog = output ? (log ? `${log}\n${output}` : output) : log;
+        const shellMissingConfirmed =
+          !hasTestFailureEvidence &&
+          !hasAnyTestOutput &&
+          isConfirmedShellMissing(exit, combinedLog, cmd, opts?.cwd, native);
+
+        const missingDep =
+          !shellMissingConfirmed &&
+          opts?.snapshotMode &&
+          exit !== 0
+            ? detectSnapshotMissingDep(combinedLog)
+            : null;
+        // The text parser's fallback ID describes the dependency diagnostic itself.
+        const hasOnlyModuleLoadId =
+          textFailures?.failedTestIds.length === 0 &&
+          textFailures.errorTestIds.length === 1 &&
+          textFailures.errorTestIds[0] === "module_load_error" &&
+          !textFailures.failedTestDetails[0]?.file;
+        const errorTestCount = hasOnlyModuleLoadId
+          ? 0
+          : (failInfo.errorTestIds?.length ?? 0);
+        const buildDiagnostic = missingDep && category === "build"
+          ? /^(?:[^\r\n]*\berror[ \t]+)?TS\d+:[^\r\n]*/m.exec(combinedLog)?.[0]
+          : undefined;
+        const hasOtherTestFailureEvidence = Boolean(
+          (stats?.testsPassed ?? 0) > 0 ||
+            (stats?.testsFailed ?? 0) > 0 ||
+            (failInfo.failedTestIds?.length ?? 0) + errorTestCount > 0 ||
+            /^[ \t]*(?:AssertionError|ERR_ASSERTION|TypeError|ReferenceError|RangeError|SyntaxError|AggregateError|URIError|EvalError)[ \t]*(?:[:\[]|$)/m.test(
+              combinedLog,
+            ) ||
+            /^\s*(?:Expected|Received)\s*:/m.test(combinedLog) ||
+            /\bexpect\([^)]*\)\./.test(combinedLog) ||
+            (error &&
+              /^(?:FAILED_TESTS|ZERO_TESTS|STALE_REPORT_FILE|PARTIAL_TEST_OUTPUT|UNVERIFIED_TEST_OUTPUT|SKIPPED_OR_EXPECTED_FAILURES)$/.test(
+                error,
+              )),
+        );
+        const snapshotDepMissing = Boolean(
+          missingDep && !hasOtherTestFailureEvidence && !buildDiagnostic,
+        );
+
+        if (shellMissingConfirmed) {
+          error = opts?.snapshotMode
+            ? `Snapshot runner "${cmd}" unavailable; install local deps`
+            : `${cmd} unavailable ${distill(combinedLog)}`;
+        } else if (snapshotDepMissing && missingDep) {
+          error = `Missing snapshot dep "${missingDep}"; sync local deps`;
+        } else if (buildDiagnostic) {
+          error = redact(buildDiagnostic).slice(0, 140);
+        }
+
+        const facts: FailureFacts = {
+          phase: "post_exit",
+          spawnConfirmed: true,
+          timedOut: false,
+          cancelled: cancelGeneration !== gen,
+          signal: signal ?? null,
           exit,
-          error,
-          ...(stats
-            ? {
-                suitesDetected: stats.suitesDetected,
-                metricStatus:
-                  partial || (overflow && !structured)
-                    ? ("partial" as const)
-                    : stats.metricStatus,
-                testsRan: stats.testsRan,
-                testsPassed: stats.testsPassed,
-                testsFailed: stats.testsFailed,
-                testsSkipped: stats.testsSkipped,
-                expectedFailures: stats.expectedFailures,
-              }
-            : test
-              ? {
-                  suitesDetected: 0,
-                  metricStatus:
-                    partial || overflow
-                      ? ("partial" as const)
-                      : ("unknown" as const),
-                }
-              : {}),
-          ...failInfo,
-        });
+          errnoCode: null,
+          runnerError: error ?? null,
+          hasTestFailureEvidence,
+          shellMissingConfirmed,
+          snapshotDepMissing,
+          diagnosisSource: shellMissingConfirmed
+            ? "shell_confirmed"
+            : snapshotDepMissing
+              ? "snapshot_dep"
+              : hasTestFailureEvidence
+                ? "parser"
+                : signal
+                  ? "signal"
+                  : "exit",
+        };
+
+        settle(
+          makeResult(
+            {
+              exit,
+              error,
+              ...(stats
+                ? {
+                    suitesDetected: stats.suitesDetected,
+                    metricStatus:
+                      partial || (overflow && !structured)
+                        ? ("partial" as const)
+                        : stats.metricStatus,
+                    testsRan: stats.testsRan,
+                    testsPassed: stats.testsPassed,
+                    testsFailed: stats.testsFailed,
+                    testsSkipped: stats.testsSkipped,
+                    expectedFailures: stats.expectedFailures,
+                  }
+                : test
+                  ? {
+                      suitesDetected: 0,
+                      metricStatus:
+                        partial || overflow
+                          ? ("partial" as const)
+                          : ("unknown" as const),
+                    }
+                  : {}),
+              ...failInfo,
+            },
+            facts,
+          ),
+          killer,
+        );
       } catch (e) {
-        reject(e);
+        const msg = e instanceof Error ? e.message : String(e);
+        const facts: FailureFacts = {
+          phase: "internal",
+          spawnConfirmed: true,
+          timedOut: false,
+          cancelled: cancelGeneration !== gen,
+          signal: null,
+          exit: null,
+          errnoCode: null,
+          runnerError: `INFRA: ${msg}`,
+          hasTestFailureEvidence: false,
+          diagnosisSource: "internal",
+          internalInfra: true,
+        };
+        settle(makeResult({ exit: null, error: `INFRA: ${msg}` }, facts), killer);
       }
     });
+
+    child.stdin?.on("error", (err) => {
+      if ((err as NodeJS.ErrnoException).code === "EPIPE") return;
+      const msg = err instanceof Error ? err.message : String(err);
+      const errno = (err as NodeJS.ErrnoException)?.code ?? null;
+      const facts: FailureFacts = {
+        phase: "internal",
+        spawnConfirmed,
+        timedOut: false,
+        cancelled: cancelGeneration !== gen,
+        signal: null,
+        exit: null,
+        errnoCode: errno ? String(errno) : null,
+        runnerError: `INFRA: ${msg}`,
+        hasTestFailureEvidence: false,
+        diagnosisSource: "internal",
+        internalInfra: true,
+      };
+      if (!settled) killProcessTree(child);
+      settle(makeResult({ exit: null, error: `INFRA: ${msg}` }, facts), killer);
+    });
+    try {
+      child.stdin?.end(native?.input);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EPIPE") {
+        const msg = err instanceof Error ? err.message : String(err);
+        const facts: FailureFacts = {
+          phase: "internal",
+          spawnConfirmed,
+          timedOut: false,
+          cancelled: cancelGeneration !== gen,
+          signal: null,
+          exit: null,
+          errnoCode: null,
+          runnerError: `INFRA: ${msg}`,
+          hasTestFailureEvidence: false,
+          diagnosisSource: "internal",
+          internalInfra: true,
+        };
+        if (!settled) killProcessTree(child);
+        settle(makeResult({ exit: null, error: `INFRA: ${msg}` }, facts), killer);
+      }
+    }
   });
+}
+
+export async function run(
+  name: string,
+  cmd: string,
+  timeout: number,
+  _changed: boolean,
+  strict = false,
+  category = categoryOf(name),
+  native?: Step["native"],
+  opts?: RunOptions,
+): Promise<GateResult> {
+  const overallStart = performance.now();
+  const deadline = overallStart + timeout;
+  const rawRetries = opts?.retries ?? 0;
+  const maxRetries = Number.isInteger(rawRetries)
+    ? Math.min(2, Math.max(0, rawRetries))
+    : 0;
+  const baseCwd = opts?.cwd ?? process.cwd();
+  const fullReportPath = opts?.reportPath
+    ? contained(opts.repoRoot ?? process.cwd(), baseCwd, opts.reportPath)
+    : undefined;
+  const preReport = fullReportPath
+    ? reportSignature(fullReportPath)
+    : undefined;
+  const gen = cancelGeneration;
+
+  let attempt = 0;
+  while (true) {
+    attempt++;
+    const remainingMs = deadline - performance.now();
+    const outcome = await runOnce(
+      name,
+      cmd,
+      remainingMs,
+      strict,
+      category,
+      native,
+      opts,
+      baseCwd,
+      fullReportPath,
+      preReport,
+      attempt,
+      overallStart,
+      gen,
+    );
+    const delayMs = RETRY_DELAYS_MS[attempt - 1] ?? 100;
+    const afterRemainingMs = deadline - performance.now();
+    if (
+      outcome.cancelled ||
+      !canRetry(outcome.facts, {
+        retries: maxRetries,
+        attempt,
+        remainingMs: afterRemainingMs,
+        delayMs,
+      })
+    ) {
+      return outcome.result;
+    }
+    const slept = await sleepInterruptible(delayMs, gen);
+    if (slept === "cancelled") {
+      return outcome.result;
+    }
+    if (deadline - performance.now() <= 0) {
+      return outcome.result;
+    }
+  }
 }

@@ -6,9 +6,11 @@ import type {
   Config,
   GateResult,
   PackageCoverage,
+  PackageReason,
 } from "../types";
 import { matchGlob, normalizePath } from "./../scanner/glob";
 import { failed } from "../reporter/receipt";
+import { classifyLegacyGate } from "../gate/failure";
 
 const MANIFESTS = [
   "package.json",
@@ -111,34 +113,71 @@ export function computePackageCoverage(
     (cat) => !executedCategories.has(cat),
   );
 
+function resolveGateTargets(
+  g: GateResult,
+  config: Config,
+  attribution: Map<string, string>,
+  changedPackages: string[],
+): string[] {
+  const targets = g.packages?.length ? g.packages : [normalizePackage(g.cwd)];
+  const resolved: string[] = [];
+  for (const t of targets) {
+    if (t === "*") {
+      const paths = config.gates?.find((step) => step.name === g.name)?.paths;
+      if (paths?.length) {
+        for (const [f, pkg] of attribution) {
+          if (paths.some((p) => matchGlob(p, f))) resolved.push(pkg);
+        }
+      } else {
+        for (const cp of changedPackages) resolved.push(cp);
+      }
+    } else {
+      resolved.push(normalizePackage(t));
+    }
+  }
+  return resolved;
+}
+
+function asciiSort(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
   // Determine which packages are verified by test gates (or all requiredGates if declared).
   const requiredForPkg: Category[] = config.requiredGates?.length
     ? config.requiredGates
     : ["test"];
   const coveredByCategory = new Map<Category, Set<string>>();
+  const failuresByCatPkg = new Map<string, GateResult[]>();
   const rootRan = new Set<Category>();
   for (const g of gates) {
     if (!g.category) continue;
-    const targets = g.packages?.length ? g.packages : [normalizePackage(g.cwd)];
-    if (targets.some((p) => p === "*" || normalizePackage(p) === "root"))
+    const rawTargets = g.packages?.length ? g.packages : [normalizePackage(g.cwd)];
+    if (rawTargets.some((p) => p === "*" || normalizePackage(p) === "root"))
       rootRan.add(g.category);
-    if (failed(g)) continue;
+    const resolvedTargets = resolveGateTargets(
+      g,
+      config,
+      attribution,
+      changedPackages,
+    );
+    if (failed(g)) {
+      for (const pkg of resolvedTargets) {
+        const key = `${g.category}\0${pkg}`;
+        let list = failuresByCatPkg.get(key);
+        if (!list) {
+          list = [];
+          failuresByCatPkg.set(key, list);
+        }
+        list.push(g);
+      }
+      continue;
+    }
     let set = coveredByCategory.get(g.category);
     if (!set) {
       set = new Set<string>();
       coveredByCategory.set(g.category, set);
     }
-    for (const t of targets) {
-      if (t === "*") {
-        const paths = config.gates?.find((step) => step.name === g.name)?.paths;
-        if (paths?.length) {
-          for (const [f, pkg] of attribution)
-            if (paths.some((p) => matchGlob(p, f))) set.add(pkg);
-        } else for (const cp of changedPackages) set.add(cp);
-      } else {
-        set.add(normalizePackage(t));
-      }
-    }
+    for (const pkg of resolvedTargets) set.add(pkg);
   }
 
   const verifiedPackages = changedPackages.filter((pkg) =>
@@ -148,6 +187,31 @@ export function computePackageCoverage(
   const unverifiedPackages = changedPackages.filter(
     (pkg) => !verifiedSet.has(pkg),
   );
+
+  const reasonSet = new Set<PackageReason>();
+  for (const pkg of unverifiedPackages) {
+    for (const cat of requiredForPkg) {
+      if (coveredByCategory.get(cat)?.has(pkg)) continue;
+      if (!executedCategories.has(cat)) {
+        reasonSet.add(`package_unverified:gate_missing:${cat}`);
+        continue;
+      }
+      const failures = failuresByCatPkg.get(`${cat}\0${pkg}`);
+      if (!failures || failures.length === 0) {
+        reasonSet.add(`package_unverified:not_covered:${cat}`);
+        continue;
+      }
+      for (const fg of failures) {
+        const kind = classifyLegacyGate(fg).failureKind;
+        if (kind === "spawn_error" || kind === "timeout" || kind === "crash") {
+          reasonSet.add(`package_unverified:${kind}`);
+        } else {
+          reasonSet.add(`package_unverified:gate_failed:${cat}`);
+        }
+      }
+    }
+  }
+  const packageReasons = [...reasonSet].sort(asciiSort);
 
   const findings: CheatFinding[] = [];
   for (const cat of missingRequiredGates) {
@@ -186,6 +250,7 @@ export function computePackageCoverage(
       missingRequiredGates,
       complete:
         unverifiedPackages.length === 0 && missingRequiredGates.length === 0,
+      packageReasons,
     },
     findings,
   };

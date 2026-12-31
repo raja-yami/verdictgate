@@ -7,8 +7,28 @@ import { exitCodeOf, receipt } from "../reporter/receipt";
 import { sanitize } from "../reporter/redact";
 import { buildSchemaV2, type SchemaV2Options } from "../reporter/schema-v2";
 import { terminal } from "../reporter/terminal-reporter";
-import type { Receipt } from "../types";
+import type { GateResult, Receipt } from "../types";
 import { scopeOf, type CliState } from "./plan";
+
+function stripV2GateFields(g: GateResult): GateResult {
+  const {
+    failureKind: _fk,
+    attempts: _at,
+    exitCodeSigned: _ecs,
+    exitCodeLabel: _ecl,
+    signal: _sig,
+    infraFailure: _inf,
+    ...rest
+  } = g;
+  return rest;
+}
+
+function stripV2ReceiptFields(r: Receipt): Receipt {
+  return {
+    ...r,
+    gates: r.gates.map(stripV2GateFields),
+  };
+}
 
 export function validateReportFullPath(reportPath: string | undefined): void {
   if (!reportPath) return;
@@ -57,7 +77,7 @@ export function emitReport(
   }
   const output = state.flags.has("--json")
     ? state.flags.has("--all-findings")
-      ? JSON.stringify(enriched)
+      ? JSON.stringify(stripV2ReceiptFields(enriched))
       : json(enriched)
     : terminal(enriched, scopeName, tree);
   process.stdout.write(output + "\n");
@@ -136,7 +156,7 @@ export function writeAuditReport(
       failedTestIds: [],
       errorTestIds: [],
       failedTestDetails: [],
-      ...g,
+      ...stripV2GateFields(g),
       error: g.error ?? null,
     })),
   };

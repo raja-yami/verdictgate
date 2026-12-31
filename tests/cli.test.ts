@@ -212,7 +212,7 @@ test.each([
   save("package.json", JSON.stringify({ scripts: { [name]: cmd } }));
   expect(check().findings[0].rule).toBe("CONFIG_WEAKENED");
 });
-test("partial gate results on missing command", () => {
+test("missing script command blocks with an informational gate diagnostic", () => {
   save(
     "package.json",
     JSON.stringify({
@@ -220,15 +220,15 @@ test("partial gate results on missing command", () => {
     }),
   );
   const r = cli("check", "--json");
-  expect(r.status).toBe(2);
+  expect(r.status).toBe(1);
   const data = JSON.parse(r.stdout);
-  expect(data.status).toBe("ERROR");
+  expect(data.status).toBe("BLOCKED");
   expect(data.gates).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ name: "typecheck", exit: 0 }),
       expect.objectContaining({
         name: "test",
-        error: expect.stringContaining("INFRA:"),
+        error: expect.stringContaining("unavailable"),
       }),
     ]),
   );

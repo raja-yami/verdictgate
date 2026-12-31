@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import { template } from "../adapters";
 import { config } from "../config";
 import { excludedGatesByPath, execute } from "../gate";
+import { isInfraGate } from "../gate/failure";
 import {
   DEFAULT_MANIFEST_PATH,
   evaluateManifest,
@@ -47,7 +48,7 @@ export async function runManifestUpdate(
   const settings = config(external);
   const gates = await execute(settings, false, false, [], process.cwd());
   const manifestPath = settings.manifest?.path ?? DEFAULT_MANIFEST_PATH;
-  if (gates.some((g) => g.error?.startsWith("INFRA:")))
+  if (gates.some(isInfraGate))
     throw Error("Gate infrastructure failure");
   const testGates = gates.filter((g) => g.category === "test");
   if (!testGates.length) {
@@ -320,7 +321,7 @@ async function gateStage(
         strict,
         changedFiles,
         process.cwd(),
-        { snapshotMode: Boolean(range.treeSha) },
+        { snapshotMode: Boolean(range.treeSha), allowRetries: shouldRunGates },
       )
     : [];
   const afterFp =
@@ -663,6 +664,7 @@ export async function runCheckInSnapshot(
     executedCategories,
     missingRequiredGates: manRes.packageCoverage?.missingRequiredGates ?? [],
     unverifiedPackages: manRes.packageCoverage?.unverifiedPackages ?? [],
+    packageReasons: manRes.packageCoverage?.packageReasons,
     filesSkipped: skipped.length,
     submodulesDetected,
     parseConfidence: scanRes.parseConfidence,

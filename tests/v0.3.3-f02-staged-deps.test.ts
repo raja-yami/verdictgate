@@ -265,7 +265,7 @@ test("F02 matrix 4: unstaged working tree edits do not leak, dirty workspace sym
   expect(dirtyWsData.note).toContain("packages/shared");
 }, 30000);
 
-test("F02 matrix 5: lockfile mismatch, missing node_modules, and runtime dep error return exit 2; relative import stays BLOCKED", () => {
+test("F02 matrix 5: dependency preflight errors return exit 2; runtime import failures return exit 1", () => {
   const r = setupNodeConsumer();
 
   // 5a: Lockfile mismatch between staged index and working tree -> ERROR exit 2
@@ -299,7 +299,7 @@ test("F02 matrix 5: lockfile mismatch, missing node_modules, and runtime dep err
   expect(missingNmData.status).toBe("ERROR");
   expect(missingNmData.note).toMatch(/node_modules/i);
 
-  // 5c: Runtime bare package import failure in snapshot -> ERROR exit 2 (INFRA:)
+  // 5c: Runtime bare package import failure in snapshot -> BLOCKED exit 1
   const r2 = repo();
   put(r2, "package.json", JSON.stringify({ name: "bare-fail", type: "module", scripts: { test: "node --test a.test.mjs" } }) + "\n");
   put(r2, "a.test.mjs", "import 'totally-uninstalled-pkg-xyz';\n");
@@ -308,11 +308,11 @@ test("F02 matrix 5: lockfile mismatch, missing node_modules, and runtime dep err
   r2.git("add", "a.test.mjs");
 
   const bareRes = r2.cli("check", "--staged", "--strict", "--json");
-  expect(bareRes.status).toBe(2);
+  expect(bareRes.status).toBe(1);
   const bareData = JSON.parse(bareRes.stdout);
-  expect(bareData.status).toBe("ERROR");
-  expect(bareData.gates[0].error).toContain("INFRA:");
-  expect(bareData.gates[0].error).toContain("totally-uninstalled-pkg-xyz");
+  expect(bareData.status).toBe("BLOCKED");
+  expect(bareData.gates[0].testsFailed).toBe(1);
+  expect(bareData.gates[0].error).not.toContain("INFRA:");
 
   // 5d: Broken relative import in application code stays BLOCKED (exit 1), NOT INFRA error
   put(r2, "a.test.mjs", "import './does-not-exist.mjs';\n");

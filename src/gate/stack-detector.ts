@@ -39,6 +39,46 @@ function pythonFiles(dir = ".", files: string[] = []) {
   }
   return files.sort();
 }
+function extractSingleExecutable(command: string): string | null {
+  const trimmed = command.trim();
+  if (!trimmed) return null;
+  // Reject compound shell operators or redirections.
+  if (/[;&|<>`\n\r]/.test(trimmed)) return null;
+  const m = /^(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s|$)/.exec(trimmed);
+  const exe = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim();
+  return exe || null;
+}
+
+export function primaryExecutableForCommand(
+  cmd: string,
+  cwd = process.cwd(),
+): string[] {
+  const trimmed = cmd.trim();
+  if (!trimmed || /[;&|<>`\n\r]/.test(trimmed)) return [];
+  const candidates: string[] = [];
+  const direct = extractSingleExecutable(trimmed);
+  if (direct) candidates.push(direct);
+  const pmRun = /^(?:npm|pnpm|yarn|bun)\s+run\s+([^\s]+)$/.exec(trimmed);
+  if (pmRun?.[1]) {
+    try {
+      const pkgPath = join(cwd, "package.json");
+      if (has(pkgPath)) {
+        const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+        const script = pkg?.scripts?.[pmRun[1]];
+        if (typeof script === "string") {
+          const scriptExe = extractSingleExecutable(script);
+          if (scriptExe && !candidates.includes(scriptExe)) {
+            candidates.push(scriptExe);
+          }
+        }
+      }
+    } catch {
+      // Unreadable package.json simply yields no script candidate.
+    }
+  }
+  return candidates;
+}
+
 export type Step = {
   name: string;
   cmd: string;

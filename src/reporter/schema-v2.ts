@@ -7,10 +7,12 @@ import type {
   EvidenceStatus,
   IncompleteReason,
   PackageCoverage,
+  PackageReason,
   Receipt,
 } from "../types";
 import type { SemanticBlock } from "../semantic/types";
-import { ordered, exitCodeOf } from "./receipt";
+import { classifyLegacyGate, decodeExit } from "../gate/failure";
+import { ordered, exitCodeOf, failed } from "./receipt";
 import { sanitize } from "./redact";
 
 export type SchemaV2Options = {
@@ -47,6 +49,7 @@ export type ComputeCompletenessInput = {
   executedCategories: Category[];
   missingRequiredGates: Category[];
   unverifiedPackages: string[];
+  packageReasons?: PackageReason[];
   filesSkipped: number;
   submodulesDetected: string[];
   parseConfidence: "structural" | "heuristic";
@@ -84,6 +87,12 @@ export function computeCompleteness(
     }
     if (input.unverifiedPackages.length > 0) {
       incompleteReasons.push("package_unverified");
+      if (input.packageReasons && input.packageReasons.length > 0) {
+        const sortedDetails = [...new Set(input.packageReasons)].sort((a, b) =>
+          a < b ? -1 : a > b ? 1 : 0,
+        );
+        incompleteReasons.push(...sortedDetails);
+      }
     }
   }
   if (input.filesSkipped > 0) {
@@ -177,6 +186,7 @@ export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
       executedCategories: gateCategories,
       missingRequiredGates,
       unverifiedPackages,
+      packageReasons: opts.packageCoverage?.packageReasons,
       filesSkipped,
       submodulesDetected,
       parseConfidence,
@@ -246,28 +256,51 @@ export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
       ...(f.before ? { before: f.before } : {}),
       ...(f.after ? { after: f.after } : {}),
     })),
-    gates: r.gates.map((g) => ({
-      name: g.name,
-      cwd: g.cwd ?? ".",
-      category: g.category ?? "custom",
-      cmd: g.cmd ?? null,
-      packages: g.packages ?? [],
-      exit: g.exit,
-      durationMs: g.durationMs,
-      suitesDetected: g.suitesDetected ?? null,
-      metricStatus: g.metricStatus ?? null,
-      testsRan: g.testsRan ?? null,
-      testsPassed: g.testsPassed ?? null,
-      testsFailed: g.testsFailed ?? null,
-      testsSkipped: g.testsSkipped ?? null,
-      expectedFailures: g.expectedFailures ?? null,
-      failedTestIds: g.failedTestIds ?? [],
-      errorTestIds: g.errorTestIds ?? [],
-      failedTestDetails: g.failedTestDetails ?? [],
-      failureIdConfidence: g.failureIdConfidence ?? null,
-      error: g.error ?? null,
-      summary: g.summary ?? null,
-    })),
+    gates: r.gates.map((g) => {
+      const legacy =
+        g.failureKind !== undefined
+          ? null
+          : failed(g)
+            ? classifyLegacyGate(g)
+            : null;
+      const decoded =
+        g.exitCodeSigned !== undefined && g.exitCodeLabel !== undefined
+          ? {
+              exitCodeSigned: g.exitCodeSigned,
+              exitCodeLabel: g.exitCodeLabel,
+            }
+          : decodeExit(g.exit);
+      return {
+        name: g.name,
+        cwd: g.cwd ?? ".",
+        category: g.category ?? "custom",
+        cmd: g.cmd ?? null,
+        packages: g.packages ?? [],
+        exit: g.exit,
+        durationMs: g.durationMs,
+        failureKind:
+          g.failureKind !== undefined
+            ? g.failureKind
+            : (legacy?.failureKind ?? null),
+        attempts: g.attempts ?? null,
+        exitCodeSigned: decoded.exitCodeSigned,
+        exitCodeLabel: decoded.exitCodeLabel,
+        signal: g.signal ?? null,
+        suitesDetected: g.suitesDetected ?? null,
+        metricStatus: g.metricStatus ?? null,
+        testsRan: g.testsRan ?? null,
+        testsPassed: g.testsPassed ?? null,
+        testsFailed: g.testsFailed ?? null,
+        testsSkipped: g.testsSkipped ?? null,
+        expectedFailures: g.expectedFailures ?? null,
+        failedTestIds: g.failedTestIds ?? [],
+        errorTestIds: g.errorTestIds ?? [],
+        failedTestDetails: g.failedTestDetails ?? [],
+        failureIdConfidence: g.failureIdConfidence ?? null,
+        error: g.error ?? null,
+        summary: g.summary ?? null,
+      };
+    }),
     omitted: 0,
     ...(r.note ? { note: r.note } : {}),
     ...(opts.semantic ? { semantic: opts.semantic } : {}),

@@ -73,7 +73,7 @@ TEST_SKIPPED auth.test.mjs:8 Test disabled or isolated
       "requiredSource": "default",
       "executedCategories": ["test"],
       "optionalNotEvaluated": ["lint", "typecheck"],
-      "incompleteReasons": ["package_unverified"]
+      "incompleteReasons": ["package_unverified", "package_unverified:gate_failed:test"]
     },
     "scanner": {
       "filesScanned": 1,
@@ -180,9 +180,13 @@ VerdictGate fails closed and surfaces what it did **not** verify (its "unsure bu
     - On `--staged`, `evidence.method` is `"staged-snapshot"` and `evidence.limits` records `"node_modules linked read-write"` when dependencies are linked.
     - On `ERROR`, `evidence.status` is `"not_applicable"` and legacy `evidenceFresh` is `false`.
     - When freshness cannot be verified (`"unverifiable"`) or files mutate (`"stale"`), legacy `evidenceFresh` is `false`.
-  - `coverage`: `evaluated` (includes `"scanner"` only when `filesScanned > 0`), `notEvaluated`, `skipped`, `changedPackages`, `verifiedPackages`, `unverifiedPackages`, `missingRequiredGates`, `submodulesDetected`, `completeness` (`rule`, `requiredCategories`, `requiredSource`, `executedCategories`, `optionalNotEvaluated`, `incompleteReasons`), `scanner` (`filesScanned`, `filesSkipped`, `parseConfidence`), `complete` (`incompleteReasons.length === 0`), and **`semanticCorrectness: "not_evaluated"`**.
+  - `coverage`: `evaluated` (includes `"scanner"` only when `filesScanned > 0`), `notEvaluated`, `skipped`, `changedPackages`, `verifiedPackages`, `unverifiedPackages`, `missingRequiredGates`, `submodulesDetected`, `completeness` (`rule`, `requiredCategories`, `requiredSource`, `executedCategories`, `optionalNotEvaluated`, `incompleteReasons` — which now appends sorted `package_unverified:<reason>` details when `package_unverified` is present; consumers checking exact arrays or closed enums should update), `scanner` (`filesScanned`, `filesSkipped`, `parseConfidence`), `complete` (`incompleteReasons.length === 0`), and **`semanticCorrectness: "not_evaluated"`**.
   - `summary`: `blockers`, `warnings`, `waived`, `newBlockers`, `preExistingWarnings` (always `0`), `notComputed` (`["preExistingWarnings"]`), `gatesPassed`, `gatesFailed`, `testsSkipped`.
-  - `findings[]` (`findingId`, `origin`, `waiverReason`) and `gates[]` (`cwd`, `category`, `failedTestDetails`, `failureIdConfidence`).
+  - `findings[]` (`findingId`, `origin`, `waiverReason`) and `gates[]` (`cwd`, `category`, `failureKind`, `attempts`, `exitCodeSigned`, `exitCodeLabel`, `signal`, `failedTestDetails`, `failureIdConfidence`).
+    - `failureKind` is `"assertion" | "timeout" | "spawn_error" | "crash" | null` (`null` on clean pass).
+    - `attempts` records the total spawn attempts (`1..3`, `0` on preflight cwd failure, or `null` for legacy inputs without tracking).
+    - `exitCodeSigned` and `exitCodeLabel` normalize int32 exit codes and map known Windows `UV_*` / `STATUS_*` codes diagnostically (`null` on POSIX or unknown codes).
+    - Post-spawn messages about unavailable script commands or missing snapshot dependencies are informational. These gate failures are classified as `assertion` (`BLOCKED`, exit `1`), and subsequent gates still run.
 - **Single-run `--report-full`:** `check --strict --json [--schema 2] --report-full audit.json` validates the target path (`EEXIST` and parent directory) **before** executing gates and runs gates exactly once. Identical `diffSha256` between stdout and the report file is guaranteed for **Schema v2** (`--json --schema 2 --report-full`). Compact **Schema v1** (`--json`) intentionally omits `diffSha256` from stdout to fit the 768-byte budget, while the `--report-full` audit file still records `diffSha256`.
 
 ## Workspace & Monorepo Coverage
@@ -245,9 +249,12 @@ Set `packages: ["*"]` on a root orchestrator gate if that single command genuine
     "enforce": false,
     "scope": "global"
   },
-  "timeoutMs": 60000
+  "timeoutMs": 60000,
+  "retries": 0
 }
 ```
+
+- `retries` (top-level only, default `0`, valid integers `0 | 1 | 2`): optional retry quota per gate for pre-spawn errors whose syscall identifies `spawn` or `uv_spawn` and whose supplied code is transient (`EAGAIN`, `EMFILE`, `ENFILE`, `UNKNOWN`, `UV_UNKNOWN`). The fixed `50 ms` / `100 ms` delays must fit inside the gate timeout budget. Errors without a code are ineligible for retry. Permanent errors (`ENOENT`, `EACCES`, `EPERM`), timeouts, signals, shell exit codes, and assertion failures are never retried. Setting `retries > 0` in a new bootstrap `.verdictgate.json` or modifying `retries` in an existing config triggers `VERDICTGATE_TAMPERED` / `CONFIG_WEAKENED`.
 
 - `gates[].name` is normalized with Unicode NFC, rejects control/format characters (such as ZWSP or RLO), and must be unique case-insensitively after `trim()`. Duplicates (e.g. `"unit"`, `" unit "`, or `"Unit"`) fail with `ERROR` (exit `2`), naming both conflicting `gates[]` indexes without touching any existing manifest.
 - `gates[].category` supports `"typecheck" | "lint" | "test" | "build" | "artifact" | "custom"`. `cwd` and `reportPath` must be relative and stay inside the repository root (path traversal and symlink escapes are rejected).

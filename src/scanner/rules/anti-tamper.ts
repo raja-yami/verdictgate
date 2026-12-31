@@ -143,6 +143,12 @@ export function isBootstrapVerdictConfig(after: string): boolean {
   }
 
   if (
+    Object.hasOwn(obj, "retries") &&
+    obj.retries !== 0
+  )
+    return false;
+
+  if (
     Object.hasOwn(obj, "testCommand") &&
     (typeof obj.testCommand !== "string" ||
       !obj.testCommand.trim() ||
@@ -274,6 +280,23 @@ export function verdictConfigWeakened(before: string, after: string): string[] {
     suspectScript(nextObj.testCommand)
   )
     keys.push("testCommand");
+
+  if (Object.hasOwn(oldObj, "retries")) {
+    if (
+      !Object.hasOwn(nextObj, "retries") ||
+      nextObj.retries !== oldObj.retries
+    )
+      keys.push("retries");
+  } else if (Object.hasOwn(nextObj, "retries")) {
+    if (
+      typeof nextObj.retries !== "number" ||
+      !Number.isInteger(nextObj.retries) ||
+      nextObj.retries < 0 ||
+      nextObj.retries > 2 ||
+      nextObj.retries > 0
+    )
+      keys.push("retries");
+  }
 
   const oldAllow = Array.isArray(oldObj.allowlist)
     ? oldObj.allowlist

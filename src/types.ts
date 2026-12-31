@@ -25,9 +25,11 @@ export type GateConfig = {
   reportFormat?: ReportFormat;
   reportPath?: string | null;
 };
+export type FailureKind = "assertion" | "timeout" | "spawn_error" | "crash";
 export type Config = {
   allowlist: string[];
   timeoutMs: number;
+  retries?: number;
   testCommand?: string;
   waivers?: Waiver[];
   allowedLintDisables?: string[];
@@ -114,6 +116,12 @@ export type GateResult = {
   failureIdConfidence?: "high" | "medium" | "low";
   error?: string;
   summary?: string;
+  failureKind?: FailureKind | null;
+  attempts?: number;
+  exitCodeSigned?: number | null;
+  exitCodeLabel?: string | null;
+  signal?: string | null;
+  infraFailure?: boolean;
 };
 export type EvidenceStatus =
   | "verified"
@@ -142,9 +150,17 @@ export type EvidenceReport = {
   fingerprint: EvidenceFingerprint | null;
   limits: string[];
 };
+export type PackageReason =
+  | "package_unverified:spawn_error"
+  | "package_unverified:timeout"
+  | "package_unverified:crash"
+  | `package_unverified:gate_failed:${Category}`
+  | `package_unverified:gate_missing:${Category}`
+  | `package_unverified:not_covered:${Category}`;
 export type IncompleteReason =
   | "required_gate_missing"
   | "package_unverified"
+  | PackageReason
   | "files_skipped"
   | "submodules_detected"
   | "heuristic_parse"
@@ -169,6 +185,7 @@ export type PackageCoverage = {
   unverifiedPackages: string[];
   missingRequiredGates: Category[];
   complete: boolean;
+  packageReasons?: PackageReason[];
 };
 export type Receipt = {
   schemaVersion: 1;

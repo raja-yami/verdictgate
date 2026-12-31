@@ -163,6 +163,7 @@ function validateGates(raw: unknown): raw is GateConfig[] {
 const allowedKeys = [
   "allowlist",
   "timeoutMs",
+  "retries",
   "testCommand",
   "waivers",
   "allowedLintDisables",
@@ -223,6 +224,12 @@ export function validateConfigData(
     !Number.isInteger(result.timeoutMs) ||
     result.timeoutMs < 1 ||
     result.timeoutMs > 2147483647 ||
+    ("retries" in data &&
+      data.retries !== undefined &&
+      (typeof data.retries !== "number" ||
+        !Number.isInteger(data.retries) ||
+        data.retries < 0 ||
+        data.retries > 2)) ||
     ("testCommand" in result &&
       (typeof result.testCommand !== "string" || !result.testCommand.trim())) ||
     ("waivers" in result &&

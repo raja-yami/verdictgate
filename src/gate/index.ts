@@ -3,6 +3,7 @@ import { existsSync, realpathSync } from "node:fs";
 
 import { detect } from "./stack-detector";
 import { run } from "./runner";
+import { isInfraGate } from "./failure";
 import { matchGlob } from "../scanner/glob";
 import { normalizePackage } from "../git/packages";
 import type { Config, GateResult } from "../types";
@@ -54,8 +55,9 @@ export async function execute(
   strict = false,
   changedFiles: string[] = [],
   repoRoot = process.cwd(),
-  opts?: { snapshotMode?: boolean },
+  opts?: { snapshotMode?: boolean; allowRetries?: boolean },
 ) {
+  const effectiveRetries = opts?.allowRetries ? (config.retries ?? 0) : 0;
   const results: GateResult[] = [];
   if (config.gates && config.gates.length > 0) {
     for (const gate of config.gates) {
@@ -82,6 +84,12 @@ export async function execute(
           exit: null,
           durationMs: Date.now() - start,
           error: msg,
+          failureKind: "spawn_error",
+          attempts: 0,
+          exitCodeSigned: null,
+          exitCodeLabel: null,
+          signal: null,
+          infraFailure: true,
         });
         break;
       }
@@ -100,6 +108,7 @@ export async function execute(
             reportFormat: gate.reportFormat,
             reportPath: gate.reportPath,
             snapshotMode: opts?.snapshotMode,
+            retries: effectiveRetries,
           },
         );
         results.push({
@@ -119,9 +128,16 @@ export async function execute(
           exit: null,
           durationMs: Date.now() - start,
           error: "INFRA: " + String(e),
+          failureKind: "crash",
+          attempts: 1,
+          exitCodeSigned: null,
+          exitCodeLabel: null,
+          signal: null,
+          infraFailure: true,
         });
       }
-      if (results.at(-1)?.error?.startsWith("INFRA:")) break;
+      const last = results.at(-1);
+      if (last && isInfraGate(last)) break;
     }
     return results;
   }
@@ -145,7 +161,11 @@ export async function execute(
           strict,
           category,
           native,
-          { packages: ["root"], snapshotMode: opts?.snapshotMode },
+          {
+            packages: ["root"],
+            snapshotMode: opts?.snapshotMode,
+            retries: effectiveRetries,
+          },
         )),
       });
     } catch (e) {
@@ -159,9 +179,16 @@ export async function execute(
         exit: null,
         durationMs: Date.now() - start,
         error: "INFRA: " + String(e),
+        failureKind: "crash",
+        attempts: 1,
+        exitCodeSigned: null,
+        exitCodeLabel: null,
+        signal: null,
+        infraFailure: true,
       });
     }
-    if (results.at(-1)?.error?.startsWith("INFRA:")) break;
+    const last = results.at(-1);
+    if (last && isInfraGate(last)) break;
   }
   return results;
 }

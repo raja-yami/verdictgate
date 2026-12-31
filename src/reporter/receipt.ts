@@ -1,4 +1,5 @@
 import type { Receipt, GateResult, CheatFinding, Verdict, ExitCode } from "../types";
+import { isInfraGate } from "../gate/failure";
 export const failed = (g: GateResult) => !!g.error || g.exit !== 0;
 export function exitCodeOf(status: Verdict): ExitCode {
   return status === "ERROR" ? 2 : status === "BLOCKED" ? 1 : 0;
@@ -47,7 +48,7 @@ export function receipt(
   const activeWarnings = active.filter((f) => f.severity === "warn").length;
   const blockers = activeBlocks + gatesFailed + (strict ? extraWarnings : 0);
   const warnings = strict ? 0 : activeWarnings + extraWarnings;
-  const infra = error || gates.some((g) => g.error?.startsWith("INFRA:"));
+  const infra = error || gates.some(isInfraGate);
   return {
     schemaVersion: 1,
     mode,
