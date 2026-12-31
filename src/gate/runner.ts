@@ -307,6 +307,7 @@ function runOnce(
       facts: Partial<FailureFacts> &
         Pick<FailureFacts, "phase" | "spawnConfirmed" | "diagnosisSource">,
     ): FailureFacts => ({
+      category: category ?? "test",
       timedOut: false,
       cancelled: cancelGeneration !== gen,
       signal: null,
@@ -461,21 +462,26 @@ function runOnce(
         const reportFormat = opts?.reportFormat ?? "auto";
         let structured: ReturnType<typeof parseStructuredReport>;
         let staleReport = false;
+        let invalidPostReport = false;
 
         if (test && opts?.reportPath && preReport) {
           try {
             const postReport = reportSignature(
               opts.repoRoot ?? process.cwd(), baseCwd, opts.reportPath, true,
             );
-            staleReport =
-              postReport.body === undefined ||
-              (preReport.exists &&
-                postReport.sha256 === preReport.sha256 &&
-                postReport.mtimeMs <= preReport.mtimeMs);
-            if (!staleReport && postReport.body !== undefined)
+            if (!postReport.exists || postReport.body === undefined) {
+              invalidPostReport = true;
+            } else if (
+              preReport.exists &&
+              postReport.sha256 === preReport.sha256 &&
+              postReport.mtimeMs <= preReport.mtimeMs
+            ) {
+              staleReport = true;
+            } else {
               structured = parseStructuredReport(reportFormat, postReport.body);
+            }
           } catch {
-            staleReport = true;
+            invalidPostReport = true;
           }
         } else if (test && reportFormat !== "text") {
           const parsed =
@@ -514,7 +520,10 @@ function runOnce(
         if (partial && exit === 0) error = "PARTIAL_TEST_OUTPUT";
         else if (staleReport && exit === 0) {
           error = "STALE_REPORT_FILE";
-        } else if (test && opts?.reportPath && !structured && exit === 0) {
+        } else if (
+          (invalidPostReport || (test && opts?.reportPath && !structured)) &&
+          exit === 0
+        ) {
           error = "UNVERIFIED_TEST_OUTPUT";
         } else if (
           structured &&

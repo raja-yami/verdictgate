@@ -1,6 +1,6 @@
 import { win32,posix,basename } from "node:path";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import type { Category, Config, GateConfig, ReportFormat, Waiver } from "./types";
 import { registry, nonWaivableRules } from "./scanner/registry";
 
@@ -313,7 +313,18 @@ export function configWithProvenance(external?: string): {
   let bytes: Buffer | undefined;
   let data: unknown;
   try {
-    if (external !== undefined || existsSync(path)) bytes = readFileSync(path);
+    const stat =
+      external !== undefined
+        ? lstatSync(path)
+        : lstatSync(path, { throwIfNoEntry: false });
+    if (stat) {
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw Object.assign(Error("not a regular file"), {
+          code: "not a regular file",
+        });
+      }
+      bytes = readFileSync(path);
+    }
     data = bytes ? JSON.parse(bytes.toString("utf8")) : {};
   } catch (e) {
     throw Error(

@@ -5,3 +5,4 @@ coverage/
 *.tgz
 __pycache__/
 bench/v2/results/
+plan v0.4.1.md

@@ -39,8 +39,16 @@ test("report targets allow a symlink or junction above the nearest existing dire
 
     for (const [flag, target, outputDir] of [
       ["--report-full", work, realWork],
+      ["--report-full", join(ancestorLink, "report.json"), realBase],
       ["--report-dir", join(work, "nested", "reports"), join(realWork, "nested", "reports")],
+      ["--report-dir", join(ancestorLink, "nested-direct"), join(realBase, "nested-direct")],
     ]) {
+      if (flag === "--report-full" && target.endsWith(".json")) {
+        const res = repo.check("--fast", flag, target);
+        expect(res.status).toBe(0);
+        expect(JSON.parse(readFileSync(join(outputDir, "report.json"), "utf8")).schemaVersion).toBe(1);
+        continue;
+      }
       const result = repo.check("--fast", flag, target);
       expect(result.status).toBe(0);
       const { report } = JSON.parse(result.stdout);
@@ -50,7 +58,7 @@ test("report targets allow a symlink or junction above the nearest existing dire
   } finally {
     repo.close();
   }
-});
+}, 15_000);
 
 test("report targets reject files, symlinks, and conflicting flags", () => {
   const repo = fixture();
@@ -65,7 +73,7 @@ test("report targets reject files, symlinks, and conflicting flags", () => {
       [["--report-full", join(repo.root, "missing", "report.json")], "does not exist"],
       [["--report-full", file], "EEXIST"],
       [["--report-dir", join(file, "nested")], "must be a directory"],
-      [["--report-dir", join(link, "nested")], "cannot be a symlink"],
+      [["--report-full", link], "cannot be a symlink"],
       [["--report-dir", file], "must be a directory"],
       [["--report-dir", link], "cannot be a symlink"],
       [["--report-full", file, "--report-dir", dir], "mutually exclusive"],

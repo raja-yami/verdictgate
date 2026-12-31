@@ -1,5 +1,5 @@
 import {contained} from "./path";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 
 import { detect } from "./stack-detector";
 import { GatePreflightError, run } from "./runner";
@@ -11,12 +11,23 @@ import type { Config, GateResult } from "../types";
 function resolveSafeCwd(repoRoot: string, rawCwd?: string): string {
   const base = realpathSync(repoRoot);
   const rel = rawCwd?.trim() || ".";
-  const target = contained(base,base,rel);
+  let target: string;
+  try {
+    target = contained(base, base, rel);
+  } catch (e) {
+    const msg = String(e instanceof Error ? e.message : e);
+    if (msg.startsWith("Parent path must be a directory:")) {
+      throw Error("INFRA: " + msg);
+    }
+    throw e;
+  }
   if (!existsSync(target)) {
     throw Error("INFRA: Gate cwd not found: " + rel);
   }
-  const realTarget = realpathSync(target);
-  return realTarget;
+  if (!statSync(target).isDirectory()) {
+    throw Error("INFRA: Gate cwd is not a directory: " + rel);
+  }
+  return realpathSync(target);
 }
 
 function isGateExcludedByPaths(
@@ -128,7 +139,7 @@ export async function execute(
           exit: null,
           durationMs: Date.now() - start,
           error: "INFRA: " + String(e instanceof GatePreflightError ? e.cause : e),
-          failureKind: "crash",
+          failureKind: e instanceof GatePreflightError ? "spawn_error" : "crash",
           attempts: e instanceof GatePreflightError ? 0 : 1,
           exitCodeSigned: null,
           exitCodeLabel: null,
@@ -179,7 +190,7 @@ export async function execute(
         exit: null,
         durationMs: Date.now() - start,
         error: "INFRA: " + String(e instanceof GatePreflightError ? e.cause : e),
-        failureKind: "crash",
+        failureKind: e instanceof GatePreflightError ? "spawn_error" : "crash",
         attempts: e instanceof GatePreflightError ? 0 : 1,
         exitCodeSigned: null,
         exitCodeLabel: null,

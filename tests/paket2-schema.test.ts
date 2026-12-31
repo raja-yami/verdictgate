@@ -75,7 +75,7 @@ test("T7: Schema v2 always includes failureKind, attempts, exitCodeSigned, exitC
   }
   const legacyGate = v2.gates.find((g) => g.name === "legacy")!;
   expect(legacyGate.attempts).toBeNull();
-  expect(legacyGate.failureKind).toBe("assertion");
+  expect(legacyGate.failureKind).toBe("command_failed");
   expect(legacyGate.exitCodeSigned).toBe(1);
 });
 

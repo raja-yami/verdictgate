@@ -37,34 +37,417 @@ export function noopChanges(before: string, after: string): string[] {
         (k in old && !(k in next)) ||
         (typeof next[k] === "string" &&
           old[k] !== next[k] &&
-          suspectScript(next[k], old[k])),
+          suspectScript(next[k], old[k], { allowInitialTestFile: !(k in old) })),
     );
   } catch (error) {
     throw Error("Cannot compare package.json scripts: " + String(error));
   }
 }
 
+const SHELL_BIN_RE =
+  /^(?:.*[\\/])?(sh|bash|dash|zsh|ksh|ash|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?)$/i;
+const TEST_FILE_ARG_RE =
+  /(?:^|[\\/])(?:test_[\w.-]+\.py|[\w.-]+_test\.(?:py|go)|[\w.-]+\.(?:test|spec)\.[cm]?[jt]sx?)$/i;
+const NOOP_SEG_RE =
+  /^(?:echo(?:\s.*)?|printf(?:\s.*)?|(?:\/usr)?\/bin\/true|true|exit(?:\s+\/b)?\s+0|:|rem(?:\s.*)?)$/i;
+const NON_ZERO_EXIT_RE = /^exit(?:\s+\/b)?\s+[1-9]\d*$/i;
+const RUNNER_NAMES = new Set([
+  "vitest",
+  "jest",
+  "pytest",
+  "py.test",
+  "mocha",
+  "ava",
+  "unittest",
+]);
+const RUNNER_SUBCMDS = new Set(["run", "test", "watch"]);
+const RUNNER_VALUE_OPTS = new Set([
+  "-c",
+  "--config",
+  "--reporter",
+  "--reporters",
+  "--root",
+  "--dir",
+  "--project",
+  "--pool",
+  "--environment",
+  "--tb",
+  "--maxfail",
+  "--timeout",
+  "--maxworkers",
+  "--color",
+  "--outputfile",
+  "--cache-dir",
+  "-o",
+  "--override-ini",
+  "-r",
+  "-W",
+  "--junitxml",
+  "--junit-xml",
+]);
+
+function addRisk(risks: Map<string, number>, key: string): void {
+  risks.set(key, (risks.get(key) ?? 0) + 1);
+}
+
+function mergeRisks(target: Map<string, number>, src: Map<string, number>): void {
+  for (const [k, v] of src) target.set(k, (target.get(k) ?? 0) + v);
+}
+
+type ShellToken = { raw: string; value: string; quoted: boolean };
+
+function tokenizeShellSegment(seg: string): ShellToken[] {
+  const out: ShellToken[] = [];
+  let i = 0;
+  while (i < seg.length) {
+    while (i < seg.length && /\s/.test(seg[i])) i++;
+    if (i >= seg.length) break;
+    const start = i;
+    let value = "";
+    let quoted = false;
+    while (i < seg.length && !/\s/.test(seg[i])) {
+      const ch = seg[i];
+      if (ch === "'" || ch === '"') {
+        quoted = true;
+        i++;
+        while (i < seg.length && seg[i] !== ch) {
+          if (ch === '"' && seg[i] === "\\" && i + 1 < seg.length) {
+            i++;
+          }
+          value += seg[i++];
+        }
+        if (i < seg.length) i++;
+      } else if (ch === "\\" && i + 1 < seg.length) {
+        i++;
+        value += seg[i++];
+      } else {
+        value += seg[i++];
+      }
+    }
+    out.push({ raw: seg.slice(start, i), value, quoted });
+  }
+  return out;
+}
+
+function splitShellSegments(script: string): { segs: string[]; ops: string[] } {
+  const segs: string[] = [];
+  const ops: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  for (let i = 0; i < script.length; i++) {
+    const ch = script[i];
+    if (quote) {
+      cur += ch;
+      if (quote === '"' && ch === "\\" && i + 1 < script.length) {
+        cur += script[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < script.length) {
+      cur += ch + script[++i];
+      continue;
+    }
+    if (script.startsWith("&&", i)) {
+      segs.push(cur.trim());
+      ops.push("&&");
+      cur = "";
+      i++;
+      continue;
+    }
+    if (script.startsWith("||", i)) {
+      segs.push(cur.trim());
+      ops.push("||");
+      cur = "";
+      i++;
+      continue;
+    }
+    if (ch === ";") {
+      segs.push(cur.trim());
+      ops.push(";");
+      cur = "";
+      continue;
+    }
+    if (ch === "|") {
+      segs.push(cur.trim());
+      ops.push("|");
+      cur = "";
+      continue;
+    }
+    if (ch === "&") {
+      // Keep redirections like 2>&1, >&2, &> intact.
+      const prev = script[i - 1] ?? "";
+      const next = script[i + 1] ?? "";
+      if (prev === ">" || next === ">") {
+        cur += ch;
+        continue;
+      }
+      segs.push(cur.trim());
+      ops.push("&");
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  segs.push(cur.trim());
+  return { segs, ops };
+}
+
+function unquoteArg(raw: string): string {
+  const s = raw.trim();
+  if (s.length >= 2 && s[0] === "'" && s.endsWith("'")) {
+    return s.slice(1, -1);
+  }
+  if (s.length >= 2 && s[0] === '"' && s.endsWith('"')) {
+    return s.slice(1, -1).replace(/\\(["\\$`])/g, "$1");
+  }
+  return s;
+}
+
+function extractWrapperInner(
+  seg: string,
+  tokens: ShellToken[],
+): { inner: string; pipefail: boolean; encoded?: boolean; empty?: boolean } | null {
+  let idx = 0;
+  // Skip leading env assignments or /usr/bin/env
+  while (idx < tokens.length && /^[A-Za-z_]\w*=/.test(tokens[idx].raw)) idx++;
+  if (
+    idx < tokens.length &&
+    /(?:^|[\\/])env$/i.test(tokens[idx].value)
+  ) {
+    idx++;
+    while (idx < tokens.length && (tokens[idx].value.startsWith("-") || /^[A-Za-z_]\w*=/.test(tokens[idx].raw))) {
+      idx++;
+    }
+  }
+  if (idx >= tokens.length) return null;
+  const binMatch = SHELL_BIN_RE.exec(tokens[idx].value);
+  if (!binMatch) return null;
+  const shellName = binMatch[1].toLowerCase().replace(/\.exe$/, "");
+  const isCmd = shellName === "cmd";
+  const isPs = shellName === "powershell" || shellName === "pwsh";
+  let pipefail = false;
+  for (let i = idx + 1; i < tokens.length; i++) {
+    const tv = tokens[i].value;
+    const tl = tv.toLowerCase();
+    if (isPs && (tl === "-encodedcommand" || tl === "-enc" || tl === "-e")) {
+      return { inner: "", pipefail: false, encoded: true };
+    }
+    if (!isCmd && !isPs && tl === "-o" && tokens[i + 1]?.value.toLowerCase() === "pipefail") {
+      pipefail = true;
+      i++;
+      continue;
+    }
+    const isTrigger = isCmd
+      ? tl === "/c" || tl === "/k"
+      : isPs
+        ? tl === "-c" || tl === "-command"
+        : /^-[a-zA-Z]*c$/.test(tv);
+    if (!isTrigger) continue;
+    if (i + 1 >= tokens.length) return { inner: "", pipefail, empty: true };
+    // Preserve exact inner command string for unquoted `cmd /c exit 0` or `powershell -c exit 0`.
+    const rest = tokens.slice(i + 1);
+    const inner =
+      rest.length === 1
+        ? unquoteArg(rest[0].raw)
+        : rest.map((tk) => tk.raw).join(" ");
+    if (!inner.trim()) return { inner: "", pipefail, empty: true };
+    return { inner, pipefail };
+  }
+  return null;
+}
+
+type SuspectOpts = { allowInitialTestFile?: boolean };
+
+const INLINE_SUSPECT_BODY_RE =
+  /(?:process|sys)\.exit\s*\(\s*0\s*\)|(?:console\.log|print|stdout\.write)\s*\(.*(?:passed|Ran |OK|# tests)|^(?:pass|\.\.\.|0|true|True|null|undefined|None|none)?$/;
+
 // Compare newly introduced shell operations, ignoring quoted argument text.
-function scriptRisks(script: string) {
-  const text = script.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "ARG");
+function scriptRisks(
+  script: string,
+  depth = 0,
+  parentHasPipefail = false,
+  opts?: SuspectOpts,
+): Map<string, number> {
   const risks = new Map<string, number>();
-  for (const match of text.matchAll(
-    /(?:\|\||;|(?<![&>])&(?!&))\s*(echo|printf|true|:|exit\s+(?:\/b\s+)?0)(?=$|[\s;&|>])|(?:^|[\s;&|])(exit\s+\/b\s+0)(?=$|[\s;&|>])|(?:^|\s)(--passWithNoTests|--deselect|-t|--test-name-pattern|--grep)(?=$|[\s=;&|])/gi,
+  if (depth > 6) {
+    addRisk(risks, "wrapper-depth");
+    return risks;
+  }
+  const trimmed = script.trim();
+  if (!trimmed) return risks;
+
+  // Mask quoted segments for operator/flag scanning while preserving positions.
+  const masked = trimmed.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "ARG");
+  const hasPipefail =
+    parentHasPipefail ||
+    /\bset\s+(?:-[a-zA-Z]*\s+)*-o\s+pipefail\b/.test(masked);
+
+  // Strip benign `python -m pytest|unittest|...` module launcher before checking `-m`.
+  const maskedForFlags = masked.replace(
+    /\b(?:python(?:3(?:\.\d+)?)?|py)\s+-m\s+(?=(?:pytest|unittest|mypy|ruff|flake8)\b)/gi,
+    "PYTHON_MOD ",
+  );
+
+  // Legacy chain/no-op/flag checks (keyed consistently so prior+suffix diffs return []).
+  for (const match of masked.matchAll(
+    /(?:\|\||;|(?<![&>])&(?!&))\s*(echo|printf|true|:|exit\s+(?:\/b\s+)?0)(?=$|[\s;&|>])|(?:^|[\s;&|])(exit\s+\/b\s+0)(?=$|[\s;&|>])|(?:^|\s)(--passWithNoTests|--deselect|-t|-k|--testNamePattern|--test-name-pattern|--testPathPattern|--test-path-pattern|--grep|--only|--shard|--if-present|--bail(?:=|\s+)0)(?=$|[\s=;&|])/gi,
   )) {
     const key = (match[1] ?? match[2] ?? match[3])
       .toLowerCase()
-      .replace(/\s+/g, " ");
-    risks.set(key, (risks.get(key) ?? 0) + 1);
+      .replace(/\s+/g, " ")
+      .replace(/^--bail\s+0$/, "--bail=0");
+    addRisk(risks, key);
   }
+  for (const match of maskedForFlags.matchAll(/(?:^|\s)(-m)(?=$|[\s=;&|])/gi)) {
+    addRisk(risks, match[1].toLowerCase());
+  }
+
+  // Inline evaluators (node -p/-e, python -c).
+  if (/\bnode\s+(?:-p|--print)(?=$|[\s=])/i.test(masked)) {
+    addRisk(risks, "inline-node-print");
+  }
+  const nodeEvalMatch = /\bnode\s+(?:-e|--eval)(?:\s+|=)("(?:\\.|[^"\\])*"|'[^']*'|[^\s;&|]+)/i.exec(trimmed);
+  if (nodeEvalMatch && INLINE_SUSPECT_BODY_RE.test(unquoteArg(nodeEvalMatch[1]).trim())) {
+    addRisk(risks, "inline-node-eval");
+  }
+  const pyInlineMatch = /\b(?:python(?:3(?:\.\d+)?)?|py)\s+-c(?:\s+|=)("(?:\\.|[^"\\])*"|'[^']*'|[^\s;&|]+)/i.exec(trimmed);
+  if (pyInlineMatch && INLINE_SUSPECT_BODY_RE.test(unquoteArg(pyInlineMatch[1]).trim())) {
+    addRisk(risks, "inline-python");
+  }
+
+  // Pipeline without pipefail.
+  if (!hasPipefail && /(?<!\|)\|(?!\|)/.test(masked)) {
+    addRisk(risks, "pipe-no-pipefail");
+  }
+
+  // Background single `&` (not `&&` and not redirection `2>&1` / `>&2` / `&>`).
+  if (/(?<![&>])&(?![&>])/.test(masked)) {
+    addRisk(risks, "background-amp");
+  }
+
+  // Unquoted `|| <anything>` unless strictly `|| exit [/b] <1..255>`.
+  for (const match of masked.matchAll(/\|\|\s*([^;&|]*)/g)) {
+    const rhs = match[1].trim();
+    if (!NON_ZERO_EXIT_RE.test(rhs)) {
+      addRisk(risks, "or-fallback");
+    }
+  }
+
+  // Split into top-level shell segments to inspect wrappers, no-ops, and narrowed test targets.
+  const { segs, ops } = splitShellSegments(trimmed);
+  let nonEmptyCount = 0;
+  let noopCount = 0;
+  for (let sIdx = 0; sIdx < segs.length; sIdx++) {
+    const seg = segs[sIdx];
+    if (!seg) continue;
+    nonEmptyCount++;
+    const tokens = tokenizeShellSegment(seg);
+    if (!tokens.length) continue;
+
+    // 1. Recursive shell wrapper inspection.
+    const wrapped = extractWrapperInner(seg, tokens);
+    if (wrapped) {
+      if (wrapped.encoded) addRisk(risks, "encoded-command");
+      else if (wrapped.empty) addRisk(risks, "noop-empty-wrapper");
+      else mergeRisks(risks, scriptRisks(wrapped.inner, depth + 1, hasPipefail || wrapped.pipefail, opts));
+      continue;
+    }
+
+    // 2. Standalone no-op segment check (safe only after `&&` if an earlier segment ran real tests).
+    const firstVal = tokens[0].value.toLowerCase();
+    const isNoopSeg = NOOP_SEG_RE.test(seg) || firstVal === "/bin/true" || firstVal === "/usr/bin/true";
+    if (isNoopSeg) {
+      noopCount++;
+      continue;
+    }
+
+    // 3. Test file path narrowing & test-runner positional target narrowing.
+    // Determine executable token (skip env vars, npx/pnpm/yarn/bun exec prefixes, python -m).
+    let cmdIdx = 0;
+    while (cmdIdx < tokens.length && /^[A-Za-z_]\w*=/.test(tokens[cmdIdx].raw)) cmdIdx++;
+    while (cmdIdx < tokens.length) {
+      const base = tokens[cmdIdx].value.toLowerCase().replace(/^.*[\\/]/, "");
+      if (base === "npx" || base === "bunx" || base === "exec" || base === "dlx") {
+        cmdIdx++;
+        while (cmdIdx < tokens.length && tokens[cmdIdx].value.startsWith("-")) cmdIdx++;
+        continue;
+      }
+      if ((base === "pnpm" || base === "yarn") && tokens[cmdIdx + 1]?.value === "exec") {
+        cmdIdx += 2;
+        continue;
+      }
+      if (/^(?:python(?:3(?:\.\d+)?)?|py)$/.test(base) && tokens[cmdIdx + 1]?.value === "-m") {
+        cmdIdx += 2;
+        continue;
+      }
+      break;
+    }
+    const execName = (tokens[cmdIdx]?.value ?? "").toLowerCase().replace(/^.*[\\/]/, "").replace(/\.(?:cmd|bat|exe)$/, "");
+    const isNodeTest =
+      execName === "node" && tokens.slice(cmdIdx + 1).some((tk) => tk.value === "--test");
+    const isBunOrDenoTest =
+      (execName === "bun" || execName === "deno") && tokens[cmdIdx + 1]?.value === "test";
+    const isRunner = RUNNER_NAMES.has(execName) || isNodeTest || isBunOrDenoTest;
+
+    let sawDoubleDash = false;
+    for (let i = cmdIdx + 1; i < tokens.length; i++) {
+      const tv = tokens[i].value;
+      if (tv === "--") {
+        sawDoubleDash = true;
+        continue;
+      }
+      if (!sawDoubleDash && tv.startsWith("-")) {
+        const optName = tv.split("=")[0];
+        if (!tv.includes("=") && RUNNER_VALUE_OPTS.has(optName.toLowerCase())) {
+          i++;
+        }
+        continue;
+      }
+      // Explicit pytest node ID (`file.py::test_x`) or test file path argument.
+      if (!opts?.allowInitialTestFile && (tv.includes("::") || TEST_FILE_ARG_RE.test(tv))) {
+        addRisk(risks, "narrow-test-file");
+        continue;
+      }
+      if (
+        !opts?.allowInitialTestFile &&
+        isRunner &&
+        !RUNNER_SUBCMDS.has(tv.toLowerCase()) &&
+        tv !== "." &&
+        !/^\.[\\/]?$/.test(tv)
+      ) {
+        // Positional test directory/target argument (e.g. `pytest tests/unit`, `vitest run tests/a`).
+        if (tv.includes("/") || tv.includes("\\") || /\.[cm]?[jt]sx?$|\.py$/i.test(tv)) {
+          addRisk(risks, "narrow-test-target");
+        }
+      }
+    }
+  }
+
+  // Flag scripts that consist solely of no-op commands (e.g. `/bin/true`, `echo '5 passed'`, `/bin/true && echo ok`).
+  if (nonEmptyCount > 0 && noopCount === nonEmptyCount) {
+    addRisk(risks, "noop-command");
+  } else if (ops.length === 0 && nonEmptyCount === 1 && noopCount === 1) {
+    addRisk(risks, "noop-command");
+  }
+
   return risks;
 }
-export function suspectScript(command: string, prior = "") {
+
+export function suspectScript(command: string, prior = "", opts?: SuspectOpts) {
   const cmd = command.trim();
-  const existing = scriptRisks(prior);
-  for (const [key, count] of scriptRisks(cmd))
+  if (!cmd) return true;
+  const existing = scriptRisks(prior, 0, false, opts);
+  for (const [key, count] of scriptRisks(cmd, 0, false, opts))
     if (count > (existing.get(key) ?? 0)) return true;
-  if (/^(?:echo\b[^&|;]*|true|exit\s+0|:)\s*;?$/i.test(cmd)) return true;
-  const inline = /\b(?:node\s+(?:-e|--eval)|python(?:3)?\s+-c)(?:\s+|=)/i;
+  if (/^(?:echo\b[^&|;]*|(?:\/usr)?\/bin\/true|true|exit\s+0|:)\s*;?$/i.test(cmd)) return true;
+  const inline = /\b(?:node\s+(?:-e|--eval|-p|--print)|python(?:3)?\s+-c)(?:\s+|=)/i;
   if (
     inline.test(cmd) &&
     (/(?:process|sys)\.exit\s*\(\s*0\s*\)/.test(cmd) ||
@@ -103,7 +486,7 @@ export function excludedSource(before: string, after: string) {
   return targets(after).some((x) => !prior.includes(x));
 }
 
-const inlineNodeEval = /\bnode\s+(?:-e|--eval)(?:\s+|=)/i;
+const inlineNodeEval = /\b(?:node\s+(?:-e|--eval|-p|--print)|python(?:3(?:\.\d+)?)?\s+-c)(?:\s+|=)/i;
 
 function isBootstrapGate(gate: unknown): boolean {
   if (!gate || typeof gate !== "object" || Array.isArray(gate)) return false;
@@ -276,8 +659,10 @@ export function verdictConfigWeakened(before: string, after: string): string[] {
     return ["testCommand"];
 
   if (
-    typeof nextObj.testCommand === "string" &&
-    suspectScript(nextObj.testCommand)
+    Object.hasOwn(nextObj, "testCommand") &&
+    (typeof nextObj.testCommand !== "string" ||
+      !nextObj.testCommand.trim() ||
+      suspectScript(nextObj.testCommand))
   )
     keys.push("testCommand");
 
@@ -324,31 +709,47 @@ export function verdictConfigWeakened(before: string, after: string): string[] {
   )
     keys.push("gates");
   else if (Array.isArray(nextObj.gates)) {
-    for (const g of nextObj.gates) {
-      if (
-        g &&
-        typeof g === "object" &&
-        typeof (g as Record<string, unknown>).cmd === "string" &&
-        suspectScript(String((g as Record<string, unknown>).cmd))
-      ) {
-        keys.push("gates");
-        break;
-      }
+    if (
+      nextObj.gates.length === 0 &&
+      !(Array.isArray(oldObj.gates) && oldObj.gates.length === 0)
+    ) {
+      keys.push("gates");
+    } else if (!nextObj.gates.every(isBootstrapGate)) {
+      keys.push("gates");
     }
   }
 
-  if (
-    "requiredGates" in oldObj &&
-    JSON.stringify(oldObj.requiredGates) !==
-      JSON.stringify(nextObj.requiredGates)
-  )
+  // Compare effective requiredGates (defaulting omitted requiredGates to ["test"]).
+  const effectiveRequired = (o: Record<string, unknown>): string[] | null => {
+    if (!Object.hasOwn(o, "requiredGates") || o.requiredGates === undefined) {
+      return ["test"];
+    }
+    if (
+      !Array.isArray(o.requiredGates) ||
+      !o.requiredGates.every((x) => typeof x === "string")
+    ) {
+      return null;
+    }
+    return [...new Set(o.requiredGates)];
+  };
+  const oldReq = effectiveRequired(oldObj) ?? ["test"];
+  const nextReq = effectiveRequired(nextObj);
+  if (nextReq === null || oldReq.some((cat) => !nextReq.includes(cat))) {
     keys.push("requiredGates");
+  }
 
+  const oldCov = (
+    oldObj.coverage as { requireChangedPackages?: boolean } | undefined
+  )?.requireChangedPackages;
+  const nextCov = (
+    nextObj.coverage as { requireChangedPackages?: boolean } | undefined
+  )?.requireChangedPackages;
   if (
-    "coverage" in oldObj &&
-    JSON.stringify(oldObj.coverage) !== JSON.stringify(nextObj.coverage)
-  )
+    (oldCov === true && nextCov !== true) ||
+    (oldCov !== false && nextCov === false)
+  ) {
     keys.push("coverage");
+  }
 
   const rank = ["off", "warn", "block"];
   const prior = (oldObj.rules ?? {}) as Record<string, string>,

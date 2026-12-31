@@ -19,7 +19,8 @@ export function lineSignature(row: Line): string {
   return code + "\x1d" + literals + "\x1d" + comment;
 }
 
-export function markReformattedLines(rows: Line[]): void {
+export function markReformattedLines(rows: Line[]): Array<[Line, Line]> {
+  const pairs: Array<[Line, Line]> = [];
   const groups = new Map<string, Line[]>();
   for (const r of rows) {
     const key = r.file + "\x00" + (r.pair ?? "0");
@@ -52,7 +53,9 @@ export function markReformattedLines(rows: Line[]): void {
         const prev = matches.shift()!;
         r.reformatted = true;
         prev.reformatted = true;
+        pairs.push([prev, r]);
       }
     }
   }
+  return pairs;
 }

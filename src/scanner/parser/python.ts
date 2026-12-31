@@ -56,6 +56,17 @@ function parenDelta(s: string): number {
   return d;
 }
 
+export function pyIndentCols(raw: string): number {
+  let col = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === " ") col++;
+    else if (ch === "\t") col += 8 - (col % 8);
+    else break;
+  }
+  return col;
+}
+
 function encodeLiteral(raw: string): string {
   if ((raw.startsWith("'") || raw.startsWith('"')) && raw.at(-1) === raw[0] && raw.length >= 2) {
     return "#" + Buffer.from(raw.slice(1, -1)).toString("hex");
@@ -368,7 +379,7 @@ export function parsePython(src: string): ParsedFile {
       codeLines[idx],
     );
     if (defMatch) {
-      const baseIndent = defMatch[1].length;
+      const baseIndent = pyIndentCols(defMatch[1]);
       const name = defMatch[2];
       // Find colon ending signature
       let sigEnd = idx;
@@ -402,7 +413,7 @@ export function parsePython(src: string): ParsedFile {
             j++;
             continue;
           }
-          const indent = raw.match(/^\s*/)?.[0].length ?? 0;
+          const indent = pyIndentCols(raw);
           if (indent <= baseIndent) break;
           bodyEnd = j + 1;
           const cTrim = codeLines[j].trim();

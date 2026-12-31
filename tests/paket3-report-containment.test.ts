@@ -25,7 +25,7 @@ test("uses a fresh regular report and rejects an oversized report", async () => 
     });
     expect(readContainedRegularFile(repo.cwd, repo.cwd, "report.tap")).toBe(tap);
     expect(await run("test", "node large.cjs", 5000, false, false, "test", undefined, options)).toMatchObject({
-      error: "STALE_REPORT_FILE",
+      error: "UNVERIFIED_TEST_OUTPUT",
     });
   } finally {
     repo.close();
@@ -73,7 +73,7 @@ test("rejects a report symlink", async ({ skip }) => {
     const results = await execute({ timeoutMs: 5000, allowlist: [],
       gates: [{ name: "test", category: "test", cmd: "node report.cjs", reportPath: "report.tap", reportFormat: "tap" }],
     }, false, false, [], repo.cwd);
-    expect(results[0]).toMatchObject({ attempts: 0, exit: null, failureKind: "crash" });
+    expect(results[0]).toMatchObject({ attempts: 0, exit: null, failureKind: "spawn_error" });
     expect(existsSync(join(repo.cwd, "marker"))).toBe(false);
   } finally {
     repo.close();
@@ -88,7 +88,7 @@ test("preflight rejection records zero spawn attempts", async () => {
       allowlist: [],
       gates: [{ name: "test", category: "test", cmd: "node --version", reportPath: "../outside.xml" }],
     }, false, false, [], repo.cwd);
-    expect(result).toMatchObject([{ attempts: 0, failureKind: "crash", exit: null }]);
+    expect(result).toMatchObject([{ attempts: 0, failureKind: "spawn_error", exit: null }]);
     expect(result[0].error).toContain("Unsafe relative path");
   } finally {
     repo.close();
@@ -159,7 +159,7 @@ test.each(["EACCES", "EIO", "ENOENT", "oversized"])("F3 blocks spawn on %s after
     const result = await execute({ timeoutMs: 5000, allowlist: [],
       gates: [{ name: "test", category: "test", cmd: "node marker.cjs", reportPath: "report.tap", reportFormat: "tap" }],
     }, false, false, [], repo.cwd);
-    expect(result[0]).toMatchObject({ attempts: 0, exit: null, failureKind: "crash" });
+    expect(result[0]).toMatchObject({ attempts: 0, exit: null, failureKind: "spawn_error" });
     expect(existsSync(join(repo.cwd, "marker"))).toBe(false);
   } finally { repo.close(); }
 });
@@ -189,7 +189,7 @@ test.each(["unchanged", "missing", "invalid"])("F4 rejects %s report evidence", 
     repo.write("post.cjs", `const fs=require("node:fs"),p="report.tap"; ${action}; console.log("# tests 1\\n# pass 1\\n# fail 0");`);
     const result = await run("test", "node post.cjs", 5000, false, false, "test", undefined,
       { cwd: repo.cwd, repoRoot: repo.cwd, reportPath: "report.tap", reportFormat: "tap" });
-    expect(result.error).toBe(mode === "invalid" ? "UNVERIFIED_TEST_OUTPUT" : "STALE_REPORT_FILE");
+    expect(result.error).toBe(mode === "unchanged" ? "STALE_REPORT_FILE" : "UNVERIFIED_TEST_OUTPUT");
     expect(result.testsPassed ?? 0).toBe(0);
   } finally { repo.close(); }
 });

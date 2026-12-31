@@ -4,8 +4,8 @@ import type {
   ParsedFile,
 } from "./types";
 
-type TokKind = "id" | "num" | "str" | "regex" | "punct" | "op";
-type Tok = { kind: TokKind; value: string; line: number; endLine: number };
+export type TokKind = "id" | "num" | "str" | "regex" | "punct" | "op";
+export type Tok = { kind: TokKind; value: string; line: number; endLine: number };
 
 const MAX_TOKENS = 200000;
 const MAX_CHARS = 1024 * 1024;
@@ -46,7 +46,7 @@ const SHALLOW_MATCHERS = new Set([
 const LITERAL_RE =
   /^(?:true|false|null|undefined|-?\d+(?:\.\d+)?|["'`].*["'`])$/s;
 
-function tokenizeJs(src: string): { tokens: Tok[]; ok: boolean } {
+export function tokenizeJs(src: string): { tokens: Tok[]; ok: boolean } {
   if (src.length > MAX_CHARS) return { tokens: [], ok: false };
   const tokens: Tok[] = [];
   let text = src.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
@@ -307,7 +307,7 @@ function tokenizeJs(src: string): { tokens: Tok[]; ok: boolean } {
   return { tokens, ok };
 }
 
-function matchClosing(
+export function matchClosing(
   tokens: Tok[],
   openIdx: number,
   open: string,

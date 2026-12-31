@@ -487,7 +487,7 @@ test("a snapshot build preserves the compiler diagnostic beside a missing depend
     cwd: tempDir,
     snapshotMode: true,
   });
-  expect(result).toMatchObject({ failureKind: "assertion", infraFailure: false });
+  expect(result).toMatchObject({ failureKind: "command_failed", infraFailure: false });
   expect(result.error).toContain("TS2322");
 });
 

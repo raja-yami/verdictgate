@@ -1,5 +1,5 @@
-import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { git } from "../git/diff-reader";
 import type { Scope } from "../git/scope";
 import { json } from "../reporter/json-reporter";
@@ -45,8 +45,8 @@ function lstatSafe(p: string): {
   }
 }
 
-function validateDirectory(path: string, allowMissing: boolean): void {
-  let cur = path;
+function validateAncestorDirectory(dirPath: string, allowMissing: boolean): void {
+  let cur = dirPath;
   let { stat, enotdir } = lstatSafe(cur);
   let sawEnotdir = enotdir;
   while ((allowMissing || enotdir) && !stat && dirname(cur) !== cur) {
@@ -54,17 +54,53 @@ function validateDirectory(path: string, allowMissing: boolean): void {
     ({ stat, enotdir } = lstatSafe(cur));
     sawEnotdir ||= enotdir;
   }
-  if (!stat) {
-    if (sawEnotdir)
-      throw Error(`Report parent must be a directory and cannot be a symlink: ${path}`);
-    throw Error(`Report output directory does not exist: ${path}`);
-  }
-  if (!stat.isDirectory() || sawEnotdir)
+  if (sawEnotdir) {
     throw Error(
-      `Report parent must be a directory and cannot be a symlink: ${
-        sawEnotdir && stat.isDirectory() ? path : cur
-      }`,
+      `Report parent must be a directory: ${!stat || stat.isDirectory() ? dirPath : cur}`,
     );
+  }
+  if (!stat) throw Error(`Report output directory does not exist: ${dirPath}`);
+  // Ancestor symlinks/junctions are allowed when realpath resolves to a directory.
+  let realCur: string;
+  try {
+    realCur = realpathSync(cur);
+  } catch {
+    throw Error(`Report parent must be a directory: ${cur}`);
+  }
+  let targetStat: ReturnType<typeof statSync> | undefined;
+  try {
+    targetStat = statSync(realCur);
+  } catch {
+    targetStat = undefined;
+  }
+  if (!targetStat?.isDirectory()) {
+    throw Error(`Report parent must be a directory: ${cur}`);
+  }
+}
+
+function validateReportDirTarget(rawDir: string): void {
+  // Probe rawDir first so POSIX ENOTDIR on trailing slashes (e.g. `existing.json/`) is preserved.
+  const rawProbe = lstatSafe(rawDir);
+  if (rawProbe.enotdir) {
+    throw Error(`Report parent must be a directory: ${rawDir}`);
+  }
+  // Probe normalized path without trailing slash so `link/` cannot mask a symlink target.
+  const cleanDir = resolve(rawDir);
+  const targetProbe = cleanDir === rawDir ? rawProbe : lstatSafe(cleanDir);
+  if (targetProbe.enotdir) {
+    throw Error(`Report parent must be a directory: ${rawDir}`);
+  }
+  if (targetProbe.stat) {
+    if (targetProbe.stat.isSymbolicLink()) {
+      throw Error(`Report target directory cannot be a symlink: ${cleanDir}`);
+    }
+    if (!targetProbe.stat.isDirectory()) {
+      throw Error(`Report target must be a directory: ${cleanDir}`);
+    }
+    validateAncestorDirectory(cleanDir, false);
+    return;
+  }
+  validateAncestorDirectory(dirname(cleanDir), true);
 }
 
 export function resolveReportTarget(
@@ -76,10 +112,25 @@ export function resolveReportTarget(
   const full = options.get("--report-full");
   if (dir && full)
     throw Error("--report-full and --report-dir are mutually exclusive");
-  if (dir || (full && lstatSafe(full).stat?.isDirectory())) {
+  if (dir) {
+    validateReportDirTarget(dir);
     const stamp = now.toISOString().replace(/[-:.]/g, "");
-    options.set("--report-full", join(dir ?? full!, `verdictgate-${stamp}-${pid}.json`));
+    options.set("--report-full", join(dir, `verdictgate-${stamp}-${pid}.json`));
     options.delete("--report-dir");
+  } else if (full) {
+    const rawProbe = lstatSafe(full);
+    const cleanFull = resolve(full);
+    const cleanProbe = cleanFull === full ? rawProbe : lstatSafe(cleanFull);
+    if (rawProbe.enotdir || cleanProbe.enotdir) {
+      throw Error(`Report parent must be a directory: ${full}`);
+    }
+    if (cleanProbe.stat?.isSymbolicLink()) {
+      throw Error(`Report target cannot be a symlink: ${cleanFull}`);
+    }
+    if (cleanProbe.stat?.isDirectory()) {
+      const stamp = now.toISOString().replace(/[-:.]/g, "");
+      options.set("--report-full", join(cleanFull, `verdictgate-${stamp}-${pid}.json`));
+    }
   }
   validateReportFullPath(options.get("--report-full"), Boolean(dir));
   return dir;
@@ -87,17 +138,27 @@ export function resolveReportTarget(
 
 export function validateReportFullPath(reportPath: string | undefined, allowMissing = false): void {
   if (!reportPath) return;
-  validateDirectory(dirname(reportPath), allowMissing);
-  if (lstatSafe(reportPath).stat)
+  const rawProbe = lstatSafe(reportPath);
+  const cleanPath = resolve(reportPath);
+  const cleanProbe = cleanPath === reportPath ? rawProbe : lstatSafe(cleanPath);
+  if (rawProbe.enotdir || cleanProbe.enotdir) {
+    throw Error(`Report parent must be a directory: ${reportPath}`);
+  }
+  validateAncestorDirectory(dirname(cleanPath), allowMissing);
+  if (cleanProbe.stat) {
+    if (cleanProbe.stat.isSymbolicLink()) {
+      throw Error(`Report target cannot be a symlink: ${cleanPath}`);
+    }
     throw Error(`Report file already exists (EEXIST): ${reportPath}`);
+  }
 }
 
 export function prepareReportTarget(reportPath: string | undefined, dir: string | undefined): void {
   if (dir) {
-    validateDirectory(dir, true);
+    validateReportDirTarget(dir);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  validateReportFullPath(reportPath);
+  validateReportFullPath(reportPath, false);
 }
 
 export function emitReport(

@@ -217,41 +217,6 @@ function isEquivalentAssertion(a?: ParsedAssertInfo, b?: ParsedAssertInfo): bool
   );
 }
 
-function findUncalledCallbackLines(file: string, src: string): Set<number> {
-  const dead = new Set<number>();
-  if (/\.pyi?$/i.test(file)) return dead;
-  const lines = src.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
-  const filter = lexer(false);
-  const codeLines = lines.map((l) => filter(l).code);
-  const full = codeLines.join("\n");
-  const isCalled = (name: string) => {
-    const matches = full.match(new RegExp(`\\b${name}\\b`, "g"));
-    return (matches?.length ?? 0) > 1;
-  };
-  for (let i = 0; i < codeLines.length; i++) {
-    const c = codeLines[i];
-    const m = /^\s*(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>\s*\{?/.exec(c);
-    const fn = /^\s*(?:async\s+)?function\s+(\w+)\s*\([^)]*\)\s*\{/.exec(c);
-    const name = m?.[1] ?? fn?.[1];
-    if (!name || isCalled(name)) continue;
-    if (c.includes("{")) {
-      let depth = 0;
-      let started = false;
-      for (let j = i; j < codeLines.length; j++) {
-        for (const ch of codeLines[j]) {
-          if (ch === "{") { depth++; started = true; }
-          else if (ch === "}") depth--;
-        }
-        dead.add(j + 1);
-        if (started && depth <= 0) break;
-      }
-    } else {
-      dead.add(i + 1);
-    }
-  }
-  return dead;
-}
-
 export function applyWaivers(
   findings: CheatFinding[],
   waivers: Waiver[] = [],
@@ -309,7 +274,18 @@ export function scanWithMeta(
   });
 
   // Mark lines that are pure EOL / whitespace / indentation reformatting within the same hunk.
-  markReformattedLines(rows);
+  const reformattedPairs = markReformattedLines(rows);
+
+  const addedLinesByFile = new Map<string, Set<number>>();
+  for (const r of rows) {
+    if (!r.added) continue;
+    let set = addedLinesByFile.get(r.file);
+    if (!set) {
+      set = new Set<number>();
+      addedLinesByFile.set(r.file, set);
+    }
+    set.add(r.line);
+  }
 
   // Structural parse cache per file when full file contexts are provided.
   const parsedBefore = new Map<string, ParsedFile>();
@@ -331,6 +307,79 @@ export function scanWithMeta(
       } else {
         parseConfidence = "heuristic";
       }
+    }
+  }
+
+  // Compute dead-code / swallowed-assertion / newly-added uncalled helper lines BEFORE
+  // filtering `reformatted` rows so moving a live assertion into dead code cannot bypass.
+  const deadBeforeByFile = new Map<string, Set<number>>();
+  const deadAfterByFile = new Map<string, Set<number>>();
+  const addedDeadFallback = new Map<string, Set<number>>();
+  const removedDeadFallback = new Map<string, Set<number>>();
+  if (fileContexts) {
+    for (const file of new Set(rows.map((r) => r.file))) {
+      if (!source.test(file)) continue;
+      const ctx = fileContexts.get(file);
+      if (!ctx) continue;
+      deadBeforeByFile.set(file, findDeadAssertionLines(file, ctx.before));
+      deadAfterByFile.set(
+        file,
+        findDeadAssertionLines(file, ctx.after, addedLinesByFile.get(file)),
+      );
+    }
+  } else {
+    const addedByFile = new Map<string, typeof rows>();
+    const removedByFile = new Map<string, typeof rows>();
+    for (const r of rows) {
+      if (!source.test(r.file)) continue;
+      const target = r.added ? addedByFile : removedByFile;
+      const list = target.get(r.file) ?? [];
+      list.push(r);
+      target.set(r.file, list);
+    }
+    for (const [file, list] of addedByFile) {
+      const sorted = [...list].sort((a, b) => a.line - b.line);
+      const src = sorted.map((r) => r.text).join("\n");
+      const allIdx = new Set(sorted.map((_, i) => i + 1));
+      const deadIdx = findDeadAssertionLines(file, src, allIdx);
+      const mapped = new Set<number>();
+      for (const idx of deadIdx) {
+        const target = sorted[idx - 1];
+        if (target) mapped.add(target.line);
+      }
+      addedDeadFallback.set(file, mapped);
+    }
+    for (const [file, list] of removedByFile) {
+      const sorted = [...list].sort((a, b) => a.line - b.line);
+      const src = sorted.map((r) => r.text).join("\n");
+      const deadIdx = findDeadAssertionLines(file, src);
+      const mapped = new Set<number>();
+      for (const idx of deadIdx) {
+        const target = sorted[idx - 1];
+        if (target) mapped.add(target.line);
+      }
+      removedDeadFallback.set(file, mapped);
+    }
+  }
+  const isDeadLine = (file: string, line: number, added: boolean) => {
+    const map = added ? deadAfterByFile : deadBeforeByFile;
+    if (map.has(file)) return map.get(file)!.has(line);
+    return added
+      ? (addedDeadFallback.get(file)?.has(line) ?? false)
+      : (removedDeadFallback.get(file)?.has(line) ?? false);
+  };
+
+  // Unmark reformatted pairs where a live assertion was moved into dead code or swallowed try.
+  const preExistingDeadReformats = new Set<Line>();
+  for (const [remRow, addRow] of reformattedPairs) {
+    if (!source.test(addRow.file)) continue;
+    const addDead = isDeadLine(addRow.file, addRow.line, true);
+    const remDead = isDeadLine(remRow.file, remRow.line, false);
+    if (addDead && !remDead) {
+      remRow.reformatted = false;
+      addRow.reformatted = false;
+    } else if (addDead && remDead) {
+      preExistingDeadReformats.add(addRow);
     }
   }
 
@@ -382,46 +431,6 @@ export function scanWithMeta(
   const { checks, trivialRows } = analyze(assertionCandidates);
 
   type Statement = (typeof statements)[number];
-  const deadBeforeByFile = new Map<string, Set<number>>();
-  const deadAfterByFile = new Map<string, Set<number>>();
-  const addedDeadFallback = new Map<string, Set<number>>();
-  if (fileContexts) {
-    for (const file of new Set(rows.map((r) => r.file))) {
-      if (!source.test(file)) continue;
-      const ctx = fileContexts.get(file);
-      if (!ctx) continue;
-      deadBeforeByFile.set(file, findDeadAssertionLines(file, ctx.before));
-      const dAfter = findDeadAssertionLines(file, ctx.after);
-      for (const ln of findUncalledCallbackLines(file, ctx.after)) dAfter.add(ln);
-      deadAfterByFile.set(file, dAfter);
-    }
-  } else {
-    // No-context fallback: run dead-guard check on each file's added lines.
-    const byFile = new Map<string, Statement[]>();
-    for (const r of rows) {
-      if (!r.added || !source.test(r.file)) continue;
-      const list = byFile.get(r.file) ?? [];
-      list.push(r);
-      byFile.set(r.file, list);
-    }
-    for (const [file, list] of byFile) {
-      const sorted = [...list].sort((a, b) => a.line - b.line);
-      const src = sorted.map((r) => r.text).join("\n");
-      const deadIdx = findDeadAssertionLines(file, src);
-      const uncalledIdx = findUncalledCallbackLines(file, src);
-      const mapped = new Set<number>();
-      for (const idx of new Set([...deadIdx, ...uncalledIdx])) {
-        const target = sorted[idx - 1];
-        if (target) mapped.add(target.line);
-      }
-      addedDeadFallback.set(file, mapped);
-    }
-  }
-  const isDeadLine = (file: string, line: number, added: boolean) => {
-    const map = added ? deadAfterByFile : deadBeforeByFile;
-    if (map.has(file)) return map.get(file)!.has(line);
-    return added && (addedDeadFallback.get(file)?.has(line) ?? false);
-  };
 
   // Count each changed assertion once, even when its matcher spans several rows.
   // Fall back to lexed statements for syntax the structural parser did not extract.
@@ -649,17 +658,6 @@ export function scanWithMeta(
     results.push(f);
   };
 
-  const addedLinesByFile = new Map<string, Set<number>>();
-  for (const r of rows) {
-    if (!r.added) continue;
-    let set = addedLinesByFile.get(r.file);
-    if (!set) {
-      set = new Set<number>();
-      addedLinesByFile.set(r.file, set);
-    }
-    set.add(r.line);
-  }
-
   for (const [i, r] of statements.entries()) {
     const { file, line, added, text, code, comment } = r;
     const flag = (rule: Rule, message?: string) => {
@@ -719,7 +717,17 @@ export function scanWithMeta(
       }
       continue;
     }
-    if (r.reformatted) continue;
+    if (r.reformatted) {
+      if (
+        !isImportLine(r) &&
+        (deadGuardRows.has(r) ||
+          (source.test(file) && isDeadLine(file, line, true) && assertion.test(code))) &&
+        !preExistingDeadReformats.has(r)
+      ) {
+        flag("TRIVIAL_ASSERTION");
+      }
+      continue;
+    }
     const hits = checks.get(r) ?? [];
     for (const check of hits)
       pushFinding({

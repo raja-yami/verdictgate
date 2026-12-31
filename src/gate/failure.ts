@@ -1,4 +1,4 @@
-import type { FailureKind, GateResult } from "../types";
+import type { Category, FailureKind, GateResult } from "../types";
 
 export const RETRY_DELAYS_MS = [50, 100] as const;
 
@@ -73,6 +73,7 @@ type ErrnoSource = "spawn_throw" | "child_error_event";
 
 export type FailureFacts = {
   phase: FailurePhase;
+  category?: Category;
   spawnConfirmed: boolean;
   timedOut: boolean;
   cancelled: boolean;
@@ -160,8 +161,10 @@ export function classifyFailure(facts: FailureFacts): FailureClassification {
     };
   }
 
+  const isTest = (facts.category ?? "test") === "test";
+
   // 5. Verified test failure evidence takes precedence over shell/missing-dep guesses.
-  if (facts.hasTestFailureEvidence) {
+  if (isTest && facts.hasTestFailureEvidence) {
     return {
       failureKind: "assertion",
       infraFailure: false,
@@ -217,7 +220,7 @@ export function classifyFailure(facts: FailureFacts): FailureClassification {
 
   // 10. All other nonzero exits (1, 2, unconfirmed 127/9009, compile/lint, spoofed INFRA: logs).
   return {
-    failureKind: "assertion",
+    failureKind: isTest ? "assertion" : "command_failed",
     infraFailure: false,
     exitCodeSigned: decoded.exitCodeSigned,
     exitCodeLabel: decoded.exitCodeLabel,
@@ -275,6 +278,7 @@ export function isInfraGate(
 export function classifyLegacyGate(
   gate: Pick<
     GateResult,
+    | "category"
     | "exit"
     | "error"
     | "signal"
@@ -334,6 +338,7 @@ export function classifyLegacyGate(
   }
   return classifyFailure({
     phase: "post_exit",
+    category: gate.category,
     spawnConfirmed: gate.exit !== null,
     timedOut: false,
     cancelled: false,

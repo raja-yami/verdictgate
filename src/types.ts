@@ -25,7 +25,12 @@ export type GateConfig = {
   reportFormat?: ReportFormat;
   reportPath?: string | null;
 };
-export type FailureKind = "assertion" | "timeout" | "spawn_error" | "crash";
+export type FailureKind =
+  | "assertion"
+  | "command_failed"
+  | "timeout"
+  | "spawn_error"
+  | "crash";
 export type Config = {
   allowlist: string[];
   timeoutMs: number;
