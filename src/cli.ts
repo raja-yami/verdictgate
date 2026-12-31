@@ -3,6 +3,8 @@ import { runCheckInSnapshot, runManifestUpdate } from "./cli/execute";
 import {
   emitErrorReport,
   emitReport,
+  resolveReportTarget,
+  prepareReportTarget,
   validateReportFullPath,
   writeAuditReport,
 } from "./cli/output";
@@ -35,7 +37,9 @@ async function main() {
     return;
   }
   validateCommandArgs(state);
-  validateReportFullPath(state.options.get("--report-full"));
+  const reportDir = state.command === "check" ? resolveReportTarget(state.options) : undefined;
+  const reportPath = state.options.get("--report-full");
+  if (state.command !== "check") validateReportFullPath(reportPath);
   if (state.command === "manifest") {
     await runManifestUpdate(state.options);
     return;
@@ -59,7 +63,6 @@ async function main() {
   } = changes(template("agents-snippet.md"), ctx.range);
   const ignoredConfig =
     !ctx.range.treeSha &&
-    !ctx.range.baseSha &&
     !state.options.has("--config") &&
     detectIgnoredRootConfig().detected;
   const dirtyConfig = ctx.dirtyConfig || ignoredConfig;
@@ -166,6 +169,7 @@ async function main() {
     workingTreeClean: ctx.workingTreeClean,
     executionSource: ctx.executionSource,
     configSource: result.configSource,
+    configSha256: result.configSha256,
     baseSha: ctx.range.baseSha ?? null,
     headSha: ctx.range.headSha ?? null,
     treeSha: ctx.range.treeSha ?? null,
@@ -180,8 +184,9 @@ async function main() {
     packageCoverage: result.packageCoverage,
     ...(semanticBlock ? { semantic: semanticBlock } : {}),
   };
+  prepareReportTarget(reportPath, reportDir);
   writeAuditReport(
-    state.options.get("--report-full"),
+    reportPath,
     state.schemaVersion,
     finalData,
     v2Opts,

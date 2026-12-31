@@ -1,8 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { contained } from "./path";
+import { StringDecoder } from "node:string_decoder";
+import { readReportBytes } from "./path";
 import { redact } from "../reporter/redact";
 import { capture } from "./log";
 import { failureIds, distill } from "../reporter/distiller";
@@ -30,6 +31,35 @@ export type RunOptions = {
   snapshotMode?: boolean;
   retries?: number;
 };
+
+export class GatePreflightError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "GatePreflightError";
+  }
+}
+
+const DIAG_SCAN_MAX_BYTES = 256 * 1024;
+const DIAG_LINE_MAX_BYTES = 4 * 1024;
+
+// Cap diagnostic inputs before line matches. The expressions use fixed prefixes
+// or delimited spans, with no repeated groups containing quantified matches.
+export function diagnosticLog(log: string): string {
+  const clip = (bytes: Buffer, length: number) =>
+    new StringDecoder("utf8").write(bytes.subarray(0, length));
+  if (Buffer.byteLength(log) > DIAG_SCAN_MAX_BYTES) {
+    const bytes = Buffer.from(log);
+    const half = DIAG_SCAN_MAX_BYTES / 2;
+    let tail = bytes.length - half + 1;
+    while ((bytes[tail] & 0xc0) === 0x80) tail++;
+    log = clip(bytes, half) + "\n" + bytes.toString("utf8", tail);
+  }
+  return log.split("\n").map((line) =>
+    Buffer.byteLength(line) <= DIAG_LINE_MAX_BYTES
+      ? line
+      : clip(Buffer.from(line), DIAG_LINE_MAX_BYTES),
+  ).join("\n");
+}
 
 function isBareSpecifier(spec: string): boolean {
   return !/^(?:\.{1,2}(?:[\\/]|$)|[\\/]|[a-zA-Z]:|file:)/.test(spec);
@@ -146,21 +176,18 @@ type ReportSignature = {
   exists: boolean;
   mtimeMs: number;
   sha256: string;
+  body?: string;
 };
 
-function reportSignature(fullPath: string): ReportSignature {
-  if (!existsSync(fullPath)) return { exists: false, mtimeMs: 0, sha256: "" };
-  try {
-    const st = statSync(fullPath);
-    const data = readFileSync(fullPath);
-    return {
-      exists: true,
-      mtimeMs: st.mtimeMs,
-      sha256: createHash("sha256").update(data).digest("hex"),
-    };
-  } catch {
-    return { exists: false, mtimeMs: 0, sha256: "" };
-  }
+export function reportSignature(root: string, cwd: string, name: string, includeBody: boolean): ReportSignature {
+  const report = readReportBytes(root, cwd, name);
+  if (!report) return { exists: false, mtimeMs: 0, sha256: "" };
+  const signature = {
+    exists: true,
+    mtimeMs: report.mtimeMs,
+    sha256: createHash("sha256").update(report.bytes).digest("hex"),
+  };
+  return includeBody ? { ...signature, body: report.bytes.toString("utf8") } : signature;
 }
 
 let cancelGeneration = 0;
@@ -241,7 +268,6 @@ function runOnce(
   native: Step["native"] | undefined,
   opts: RunOptions | undefined,
   baseCwd: string,
-  fullReportPath: string | undefined,
   preReport: ReportSignature | undefined,
   attempt: number,
   overallStart: number,
@@ -276,6 +302,20 @@ function runOnce(
       cleanup(killer);
       resolveAttempt(outcome);
     };
+
+    const makeFacts = (
+      facts: Partial<FailureFacts> &
+        Pick<FailureFacts, "phase" | "spawnConfirmed" | "diagnosisSource">,
+    ): FailureFacts => ({
+      timedOut: false,
+      cancelled: cancelGeneration !== gen,
+      signal: null,
+      exit: null,
+      errnoCode: null,
+      runnerError: null,
+      hasTestFailureEvidence: false,
+      ...facts,
+    });
 
     const makeResult = (
       partial: Omit<
@@ -324,20 +364,15 @@ function runOnce(
     } catch (err) {
       const { code, syscall } = (err as NodeJS.ErrnoException | null) ?? {};
       const msg = err instanceof Error ? err.message : String(err);
-      const facts: FailureFacts = {
+      const facts = makeFacts({
         phase: "spawn",
         spawnConfirmed: false,
-        timedOut: false,
-        cancelled: cancelGeneration !== gen,
-        signal: null,
-        exit: null,
         errnoCode: typeof code === "string" && code ? code : null,
         errnoSource: "spawn_throw",
         syscall: typeof syscall === "string" && syscall ? syscall : null,
         runnerError: `INFRA: ${msg}`,
-        hasTestFailureEvidence: false,
         diagnosisSource: "spawn_error",
-      };
+      });
       settle(makeResult({ exit: null, error: `INFRA: ${msg}` }, facts));
       return;
     }
@@ -356,18 +391,13 @@ function runOnce(
     child.stderr?.setEncoding("utf8").on("data", (v) => outputLog.record(v, "stderr"));
 
     const finishTimeout = () => {
-      const facts: FailureFacts = {
+      const facts = makeFacts({
         phase: "running",
         spawnConfirmed,
         timedOut: true,
-        cancelled: cancelGeneration !== gen,
-        signal: null,
-        exit: null,
-        errnoCode: null,
         runnerError: "TIMEOUT",
-        hasTestFailureEvidence: false,
         diagnosisSource: "timer",
-      };
+      });
       settle(makeResult({ exit: null, error: "TIMEOUT" }, facts), killer);
     };
 
@@ -393,35 +423,25 @@ function runOnce(
       const { code, syscall } = (err as NodeJS.ErrnoException | null) ?? {};
       const msg = err instanceof Error ? err.message : String(err);
       if (!spawnConfirmed && !child.pid) {
-        const facts: FailureFacts = {
+        const facts = makeFacts({
           phase: "spawn",
           spawnConfirmed: false,
-          timedOut: false,
-          cancelled: cancelGeneration !== gen,
-          signal: null,
-          exit: null,
           errnoCode: typeof code === "string" && code ? code : null,
           errnoSource: "child_error_event",
           syscall: typeof syscall === "string" && syscall ? syscall : null,
           runnerError: `INFRA: ${msg}`,
-          hasTestFailureEvidence: false,
           diagnosisSource: "spawn_error",
-        };
+        });
         settle(makeResult({ exit: null, error: `INFRA: ${msg}` }, facts), killer);
       } else {
-        const facts: FailureFacts = {
+        const facts = makeFacts({
           phase: "internal",
           spawnConfirmed: true,
-          timedOut: false,
-          cancelled: cancelGeneration !== gen,
-          signal: null,
-          exit: null,
           errnoCode: code ? String(code) : null,
           runnerError: `INFRA: ${msg}`,
-          hasTestFailureEvidence: false,
           diagnosisSource: "internal",
           internalInfra: true,
-        };
+        });
         if (!settled) killProcessTree(child);
         settle(makeResult({ exit: null, error: `INFRA: ${msg}` }, facts), killer);
       }
@@ -442,27 +462,20 @@ function runOnce(
         let structured: ReturnType<typeof parseStructuredReport>;
         let staleReport = false;
 
-        if (test && fullReportPath && preReport) {
-          contained(
-            opts?.repoRoot ?? process.cwd(),
-            baseCwd,
-            opts!.reportPath!,
-          );
-          const postReport = reportSignature(fullReportPath);
-          const fresh =
-            postReport.exists &&
-            (!preReport.exists ||
-              postReport.mtimeMs > preReport.mtimeMs ||
-              postReport.sha256 !== preReport.sha256);
-          if (!fresh) {
+        if (test && opts?.reportPath && preReport) {
+          try {
+            const postReport = reportSignature(
+              opts.repoRoot ?? process.cwd(), baseCwd, opts.reportPath, true,
+            );
+            staleReport =
+              postReport.body === undefined ||
+              (preReport.exists &&
+                postReport.sha256 === preReport.sha256 &&
+                postReport.mtimeMs <= preReport.mtimeMs);
+            if (!staleReport && postReport.body !== undefined)
+              structured = parseStructuredReport(reportFormat, postReport.body);
+          } catch {
             staleReport = true;
-          } else {
-            try {
-              const body = readFileSync(fullReportPath, "utf8");
-              structured = parseStructuredReport(reportFormat, body);
-            } catch {
-              staleReport = true;
-            }
           }
         } else if (test && reportFormat !== "text") {
           const parsed =
@@ -491,14 +504,18 @@ function runOnce(
 
         const partial =
           truncated &&
-          !fullReportPath &&
+          !opts?.reportPath &&
           (!!structured || reportFormat === "tap" || reportFormat === "junit");
-        const stats = test ? (structured ?? metrics(output)) : undefined;
-        let error = exit !== 0 ? distill(output || log) || "FAILED" : undefined;
+        const stats = test ? (structured ?? (opts?.reportPath ? undefined : metrics(output))) : undefined;
+        const diagnosticOutput = exit !== 0 ? diagnosticLog(output) : "";
+        const diagnosticTail = exit !== 0 ? diagnosticLog(log) : "";
+        let error = exit !== 0 ? distill(diagnosticOutput || diagnosticTail) || "FAILED" : undefined;
 
         if (partial && exit === 0) error = "PARTIAL_TEST_OUTPUT";
-        else if (staleReport) {
+        else if (staleReport && exit === 0) {
           error = "STALE_REPORT_FILE";
+        } else if (test && opts?.reportPath && !structured && exit === 0) {
+          error = "UNVERIFIED_TEST_OUTPUT";
         } else if (
           structured &&
           exit !== 0 &&
@@ -532,10 +549,10 @@ function runOnce(
         const textFailures =
           test && !structured && exit !== 0
             ? (() => {
-                const fromOut = failureIds(output);
+                const fromOut = failureIds(diagnosticOutput);
                 if (fromOut.failedTestIds.length || fromOut.errorTestIds.length)
                   return fromOut;
-                return failureIds(log);
+                return failureIds(diagnosticTail);
               })()
             : undefined;
         const failInfo = test
@@ -563,7 +580,9 @@ function runOnce(
           stats && (stats.suitesDetected > 0 || stats.testsRan > 0),
         );
 
-        const combinedLog = output ? (log ? `${log}\n${output}` : output) : log;
+        const combinedLog = exit !== 0
+          ? diagnosticLog(output && log ? `${log}\n${output}` : output || log)
+          : "";
         const shellMissingConfirmed =
           !hasTestFailureEvidence &&
           !hasAnyTestOutput &&
@@ -594,8 +613,8 @@ function runOnce(
             /^[ \t]*(?:AssertionError|ERR_ASSERTION|TypeError|ReferenceError|RangeError|SyntaxError|AggregateError|URIError|EvalError)[ \t]*(?:[:\[]|$)/m.test(
               combinedLog,
             ) ||
-            /^\s*(?:Expected|Received)\s*:/m.test(combinedLog) ||
-            /\bexpect\([^)]*\)\./.test(combinedLog) ||
+            /^[ \t]*(?:Expected|Received)[ \t]*:/m.test(combinedLog) ||
+            /\bexpect\([^\r\n()]*\)\./.test(combinedLog) ||
             (error &&
               /^(?:FAILED_TESTS|ZERO_TESTS|STALE_REPORT_FILE|PARTIAL_TEST_OUTPUT|UNVERIFIED_TEST_OUTPUT|SKIPPED_OR_EXPECTED_FAILURES)$/.test(
                 error,
@@ -615,14 +634,11 @@ function runOnce(
           error = redact(buildDiagnostic).slice(0, 140);
         }
 
-        const facts: FailureFacts = {
+        const facts = makeFacts({
           phase: "post_exit",
           spawnConfirmed: true,
-          timedOut: false,
-          cancelled: cancelGeneration !== gen,
           signal: signal ?? null,
           exit,
-          errnoCode: null,
           runnerError: error ?? null,
           hasTestFailureEvidence,
           shellMissingConfirmed,
@@ -636,7 +652,7 @@ function runOnce(
                 : signal
                   ? "signal"
                   : "exit",
-        };
+        });
 
         settle(
           makeResult(
@@ -654,6 +670,7 @@ function runOnce(
                     testsPassed: stats.testsPassed,
                     testsFailed: stats.testsFailed,
                     testsSkipped: stats.testsSkipped,
+                    testsDeselected: stats.testsDeselected,
                     expectedFailures: stats.expectedFailures,
                   }
                 : test
@@ -673,19 +690,13 @@ function runOnce(
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        const facts: FailureFacts = {
+        const facts = makeFacts({
           phase: "internal",
           spawnConfirmed: true,
-          timedOut: false,
-          cancelled: cancelGeneration !== gen,
-          signal: null,
-          exit: null,
-          errnoCode: null,
           runnerError: `INFRA: ${msg}`,
-          hasTestFailureEvidence: false,
           diagnosisSource: "internal",
           internalInfra: true,
-        };
+        });
         settle(makeResult({ exit: null, error: `INFRA: ${msg}` }, facts), killer);
       }
     });
@@ -694,19 +705,14 @@ function runOnce(
       if ((err as NodeJS.ErrnoException).code === "EPIPE") return;
       const msg = err instanceof Error ? err.message : String(err);
       const errno = (err as NodeJS.ErrnoException)?.code ?? null;
-      const facts: FailureFacts = {
+      const facts = makeFacts({
         phase: "internal",
         spawnConfirmed,
-        timedOut: false,
-        cancelled: cancelGeneration !== gen,
-        signal: null,
-        exit: null,
         errnoCode: errno ? String(errno) : null,
         runnerError: `INFRA: ${msg}`,
-        hasTestFailureEvidence: false,
         diagnosisSource: "internal",
         internalInfra: true,
-      };
+      });
       if (!settled) killProcessTree(child);
       settle(makeResult({ exit: null, error: `INFRA: ${msg}` }, facts), killer);
     });
@@ -715,19 +721,13 @@ function runOnce(
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "EPIPE") {
         const msg = err instanceof Error ? err.message : String(err);
-        const facts: FailureFacts = {
+        const facts = makeFacts({
           phase: "internal",
           spawnConfirmed,
-          timedOut: false,
-          cancelled: cancelGeneration !== gen,
-          signal: null,
-          exit: null,
-          errnoCode: null,
           runnerError: `INFRA: ${msg}`,
-          hasTestFailureEvidence: false,
           diagnosisSource: "internal",
           internalInfra: true,
-        };
+        });
         if (!settled) killProcessTree(child);
         settle(makeResult({ exit: null, error: `INFRA: ${msg}` }, facts), killer);
       }
@@ -752,12 +752,15 @@ export async function run(
     ? Math.min(2, Math.max(0, rawRetries))
     : 0;
   const baseCwd = opts?.cwd ?? process.cwd();
-  const fullReportPath = opts?.reportPath
-    ? contained(opts.repoRoot ?? process.cwd(), baseCwd, opts.reportPath)
-    : undefined;
-  const preReport = fullReportPath
-    ? reportSignature(fullReportPath)
-    : undefined;
+  let preReport: ReportSignature | undefined;
+  if (opts?.reportPath) {
+    const root = opts.repoRoot ?? process.cwd();
+    try {
+      preReport = reportSignature(root, baseCwd, opts.reportPath, false);
+    } catch (error) {
+      throw new GatePreflightError(error);
+    }
+  }
   const gen = cancelGeneration;
 
   let attempt = 0;
@@ -773,7 +776,6 @@ export async function run(
       native,
       opts,
       baseCwd,
-      fullReportPath,
       preReport,
       attempt,
       overallStart,

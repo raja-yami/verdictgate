@@ -26,6 +26,7 @@ export type SchemaV2Options = {
   workingTreeClean: boolean;
   executionSource: string;
   configSource: string;
+  configSha256?: string | null;
   baseSha: string | null;
   headSha: string | null;
   treeSha: string | null;
@@ -156,6 +157,10 @@ export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
     (sum, g) => sum + (g.testsSkipped ?? 0),
     0,
   );
+  const testsDeselected = r.gates.reduce(
+    (sum, g) => sum + (g.testsDeselected ?? 0),
+    0,
+  );
   const newBlockers = r.findings.filter(
     (f) => f.severity === "block" && originOf(f) === "new",
   ).length;
@@ -207,6 +212,7 @@ export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
     workingTreeClean: opts.workingTreeClean,
     executionSource: opts.executionSource,
     configSource: opts.configSource,
+    configSha256: opts.configSha256 ?? null,
     baseSha: opts.baseSha,
     headSha: opts.headSha,
     treeSha: opts.treeSha,
@@ -224,6 +230,7 @@ export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
       gatesPassed: r.summary.gatesPassed,
       gatesFailed: r.summary.gatesFailed,
       testsSkipped,
+      testsDeselected,
     },
     coverage: {
       evaluated: [...(filesScanned > 0 ? ["scanner"] : []), ...gateCategories],
@@ -292,6 +299,7 @@ export function buildSchemaV2(input: Receipt, opts: SchemaV2Options) {
         testsPassed: g.testsPassed ?? null,
         testsFailed: g.testsFailed ?? null,
         testsSkipped: g.testsSkipped ?? null,
+        testsDeselected: g.testsDeselected ?? null,
         expectedFailures: g.expectedFailures ?? null,
         failedTestIds: g.failedTestIds ?? [],
         errorTestIds: g.errorTestIds ?? [],

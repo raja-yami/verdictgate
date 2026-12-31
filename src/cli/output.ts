@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { git } from "../git/diff-reader";
 import type { Scope } from "../git/scope";
 import { json } from "../reporter/json-reporter";
@@ -18,6 +18,7 @@ function stripV2GateFields(g: GateResult): GateResult {
     exitCodeLabel: _ecl,
     signal: _sig,
     infraFailure: _inf,
+    testsDeselected: _td,
     ...rest
   } = g;
   return rest;
@@ -30,24 +31,49 @@ function stripV2ReceiptFields(r: Receipt): Receipt {
   };
 }
 
-export function validateReportFullPath(reportPath: string | undefined): void {
+function validateDirectory(path: string, allowMissing: boolean): void {
+  let cur = path;
+  let stat = lstatSync(cur, { throwIfNoEntry: false });
+  while (allowMissing && !stat && dirname(cur) !== cur) {
+    cur = dirname(cur);
+    stat = lstatSync(cur, { throwIfNoEntry: false });
+  }
+  if (!stat) throw Error(`Report output directory does not exist: ${path}`);
+  if (!stat.isDirectory())
+    throw Error(`Report parent must be a directory and cannot be a symlink: ${cur}`);
+}
+
+export function resolveReportTarget(
+  options: Map<string, string>,
+  now = new Date(),
+  pid = process.pid,
+): string | undefined {
+  const dir = options.get("--report-dir");
+  const full = options.get("--report-full");
+  if (dir && full)
+    throw Error("--report-full and --report-dir are mutually exclusive");
+  if (dir || (full && lstatSync(full, { throwIfNoEntry: false })?.isDirectory())) {
+    const stamp = now.toISOString().replace(/[-:.]/g, "");
+    options.set("--report-full", join(dir ?? full!, `verdictgate-${stamp}-${pid}.json`));
+    options.delete("--report-dir");
+  }
+  validateReportFullPath(options.get("--report-full"), Boolean(dir));
+  return dir;
+}
+
+export function validateReportFullPath(reportPath: string | undefined, allowMissing = false): void {
   if (!reportPath) return;
-  let exists = false;
-  try {
-    lstatSync(reportPath);
-    exists = true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw Error(`Cannot access report path ${reportPath}: ${String(err)}`);
-    }
-  }
-  if (exists) {
+  validateDirectory(dirname(reportPath), allowMissing);
+  if (lstatSync(reportPath, { throwIfNoEntry: false }))
     throw Error(`Report file already exists (EEXIST): ${reportPath}`);
+}
+
+export function prepareReportTarget(reportPath: string | undefined, dir: string | undefined): void {
+  if (dir) {
+    validateDirectory(dir, true);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  const parent = dirname(reportPath);
-  if (!existsSync(parent) || !statSync(parent).isDirectory()) {
-    throw Error(`Report output directory does not exist: ${parent}`);
-  }
+  validateReportFullPath(reportPath);
 }
 
 export function emitReport(

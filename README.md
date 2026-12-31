@@ -104,7 +104,7 @@ npx verdictgate check
 To install permanently as a dev dependency:
 
 ```sh
-npm install -D verdictgate@0.3.5
+npm install -D verdictgate@0.4.0
 ```
 
 The pre-commit hook resolves the local binary first (`node_modules/.bin/verdictgate`), then `PATH`, and finally `npx --offline --yes verdictgate`.
@@ -177,17 +177,27 @@ VerdictGate fails closed and surfaces what it did **not** verify (its "unsure bu
   - `parseConfidence`: `"structural"` or `"heuristic"` (when syntax falls back).
   - `evidence`: `{ status, method, reason, fingerprint, limits }` where `status` is `"verified" | "stale" | "unverifiable" | "not_applicable"` and `method` is `"worktree-fingerprint" | "base-fingerprint" | "staged-snapshot" | "static-only" | "none"`.
     - On `--fast`, `--no-exec`, and empty diffs, `evidence.status` is `"not_applicable"` (with an explanatory `reason`) while legacy `evidenceFresh` remains `true` for backward compatibility.
+    - On an empty diff, use `evidence.status`, `coverage.complete`, and `coverage.completeness.incompleteReasons` to determine what was verified.
     - On `--staged`, `evidence.method` is `"staged-snapshot"` and `evidence.limits` records `"node_modules linked read-write"` when dependencies are linked.
     - On `ERROR`, `evidence.status` is `"not_applicable"` and legacy `evidenceFresh` is `false`.
     - When freshness cannot be verified (`"unverifiable"`) or files mutate (`"stale"`), legacy `evidenceFresh` is `false`.
   - `coverage`: `evaluated` (includes `"scanner"` only when `filesScanned > 0`), `notEvaluated`, `skipped`, `changedPackages`, `verifiedPackages`, `unverifiedPackages`, `missingRequiredGates`, `submodulesDetected`, `completeness` (`rule`, `requiredCategories`, `requiredSource`, `executedCategories`, `optionalNotEvaluated`, `incompleteReasons` — which now appends sorted `package_unverified:<reason>` details when `package_unverified` is present; consumers checking exact arrays or closed enums should update), `scanner` (`filesScanned`, `filesSkipped`, `parseConfidence`), `complete` (`incompleteReasons.length === 0`), and **`semanticCorrectness: "not_evaluated"`**.
-  - `summary`: `blockers`, `warnings`, `waived`, `newBlockers`, `preExistingWarnings` (always `0`), `notComputed` (`["preExistingWarnings"]`), `gatesPassed`, `gatesFailed`, `testsSkipped`.
+  - `summary`: `blockers`, `warnings`, `waived`, `newBlockers`, `preExistingWarnings` (always `0`), `notComputed` (`["preExistingWarnings"]`), `gatesPassed`, `gatesFailed`, `testsSkipped`, `testsDeselected`.
+  - For recognized text summaries, gates[].testsDeselected defaults to 0 when no deselection count is reported. Pytest summaries report the parsed count. Gates without this metric, including structured TAP/JUnit results and non-test gates, emit null. Deselected tests do not count toward tests run or change the verdict, including under --strict.
+  - `configSha256` records the SHA-256 of the exact bytes parsed from an external or trusted repository config. It is `null` when defaults are used or a changed repository config is ignored. The receipt does not include the external config path.
   - `findings[]` (`findingId`, `origin`, `waiverReason`) and `gates[]` (`cwd`, `category`, `failureKind`, `attempts`, `exitCodeSigned`, `exitCodeLabel`, `signal`, `failedTestDetails`, `failureIdConfidence`).
     - `failureKind` is `"assertion" | "timeout" | "spawn_error" | "crash" | null` (`null` on clean pass).
-    - `attempts` records the total spawn attempts (`1..3`, `0` on preflight cwd failure, or `null` for legacy inputs without tracking).
+    - `attempts` records the total spawn attempts (`1..3`, `0` on preflight working-directory or report-path failure, or `null` for legacy inputs without tracking).
     - `exitCodeSigned` and `exitCodeLabel` normalize int32 exit codes and map known Windows `UV_*` / `STATUS_*` codes diagnostically (`null` on POSIX or unknown codes).
     - Post-spawn messages about unavailable script commands or missing snapshot dependencies are informational. These gate failures are classified as `assertion` (`BLOCKED`, exit `1`), and subsequent gates still run.
 - **Single-run `--report-full`:** `check --strict --json [--schema 2] --report-full audit.json` validates the target path (`EEXIST` and parent directory) **before** executing gates and runs gates exactly once. Identical `diffSha256` between stdout and the report file is guaranteed for **Schema v2** (`--json --schema 2 --report-full`). Compact **Schema v1** (`--json`) intentionally omits `diffSha256` from stdout to fit the 768-byte budget, while the `--report-full` audit file still records `diffSha256`.
+  - Use `check --report-dir reports/` to create a directory if needed or `--report-full reports/` to use an existing directory. Choose one flag per run. Each run creates `verdictgate-<UTC>-<pid>.json` without overwriting any file. On POSIX, new directories use mode `0700` and report files use `0600`, subject to the process umask. Use a Git-ignored directory or a path outside the repository to keep reports out of later scans.
+
+### Limitations
+
+- Redaction is best-effort. It masks credential assignments such as `AWS_SECRET_ACCESS_KEY`, `DB_PASSWORD` and `NPM_AUTH_TOKEN`, recognized tokens including GitLab, Slack, Google API keys and JWTs, private-key PEM blocks, and authorization headers. Review reports before sharing them.
+- Process cleanup is best-effort. Processes that detach from their process group, such as daemons using `setsid` or double-forking, may survive. On Windows, children can remain if `taskkill` times out. Use a disposable container or CI job when running untrusted project gates.
+- Structured gate reports must be regular files inside the repository and no larger than 16 MiB. Failure diagnosis scans at most 256 KiB of captured output and 4 KiB per line.
 
 ## Workspace & Monorepo Coverage
 

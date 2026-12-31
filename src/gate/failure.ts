@@ -42,7 +42,9 @@ export function decodeExit(
   ) {
     return { exitCodeSigned: null, exitCodeLabel: null };
   }
-  const signed = exit >= INT32_SIGN_BIT ? exit - UINT32_MOD : exit;
+  const normalized = Object.is(exit, -0) ? 0 : exit;
+  const signed =
+    normalized >= INT32_SIGN_BIT ? normalized - UINT32_MOD : normalized;
   const label =
     platform === "win32" ? (WIN32_EXIT_LABELS.get(signed) ?? null) : null;
   return { exitCodeSigned: signed, exitCodeLabel: label };

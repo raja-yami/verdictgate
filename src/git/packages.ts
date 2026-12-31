@@ -72,6 +72,37 @@ export function findPackageForFile(
   return "root";
 }
 
+function resolveGateTargets(
+  g: GateResult,
+  config: Config,
+  attribution: Map<string, string>,
+  changedPackages: string[],
+): string[] {
+  const targets = g.packages?.length ? g.packages : [normalizePackage(g.cwd)];
+  const resolved: string[] = [];
+  for (const t of targets) {
+    if (t === "*") {
+      const paths = config.gates?.find(
+        (step) => step.name.toLowerCase() === g.name.toLowerCase(),
+      )?.paths;
+      if (paths?.length) {
+        for (const [f, pkg] of attribution) {
+          if (paths.some((p) => matchGlob(p, f))) resolved.push(pkg);
+        }
+      } else {
+        for (const cp of changedPackages) resolved.push(cp);
+      }
+    } else {
+      resolved.push(normalizePackage(t));
+    }
+  }
+  return resolved;
+}
+
+function asciiSort(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function computePackageCoverage(
   changedFiles: string[],
   repoRoot: string,
@@ -112,35 +143,6 @@ export function computePackageCoverage(
   const missingRequiredGates = (config.requiredGates ?? []).filter(
     (cat) => !executedCategories.has(cat),
   );
-
-function resolveGateTargets(
-  g: GateResult,
-  config: Config,
-  attribution: Map<string, string>,
-  changedPackages: string[],
-): string[] {
-  const targets = g.packages?.length ? g.packages : [normalizePackage(g.cwd)];
-  const resolved: string[] = [];
-  for (const t of targets) {
-    if (t === "*") {
-      const paths = config.gates?.find((step) => step.name === g.name)?.paths;
-      if (paths?.length) {
-        for (const [f, pkg] of attribution) {
-          if (paths.some((p) => matchGlob(p, f))) resolved.push(pkg);
-        }
-      } else {
-        for (const cp of changedPackages) resolved.push(cp);
-      }
-    } else {
-      resolved.push(normalizePackage(t));
-    }
-  }
-  return resolved;
-}
-
-function asciiSort(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
 
   // Determine which packages are verified by test gates (or all requiredGates if declared).
   const requiredForPkg: Category[] = config.requiredGates?.length

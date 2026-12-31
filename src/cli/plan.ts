@@ -1,8 +1,7 @@
-import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { hookChanged } from "../adapters/hook-installer";
 import { template } from "../adapters";
-import { config } from "../config";
+import { configWithProvenance } from "../config";
 import { DEFAULT_MANIFEST_PATH } from "../gate/manifest";
 import { checkoutState, scope, type Scope } from "../git/scope";
 import type { Config, Line, Receipt } from "../types";
@@ -46,7 +45,7 @@ export function helpText(version: string): string {
   return (
     "verdictgate " +
     version +
-    "\n  check [--json] [--schema 1|2] [--fast | --no-exec] [--strict] [--config path] [--staged | --base ref] [--report-full path] [--all-findings] [--check-manifest] [--semantic | --semantic-dry-run]\n  manifest update [--config path]\n  init [--all | --skill --agents-md --cursor] [--hook]"
+    "\n  check [--json] [--schema 1|2] [--fast | --no-exec] [--strict] [--config path] [--staged | --base ref] [--report-full path | --report-dir dir] [--all-findings] [--check-manifest] [--semantic | --semantic-dry-run]\n  manifest update [--config path]\n  init [--all | --skill --agents-md --cursor] [--hook]"
   );
 }
 
@@ -55,7 +54,7 @@ export function parseCliOptions(state: CliState): void {
   if (command !== "check" && command !== "manifest") return;
   for (let i = 0; i < args.length; i++) {
     const key = args[i].split("=")[0];
-    if (!["--config", "--base", "--report-full", "--schema"].includes(key))
+    if (!["--config", "--base", "--report-full", "--report-dir", "--schema"].includes(key))
       continue;
     const separate = args[i] === key;
     const value = separate ? args[i + 1] : args[i].slice(key.length + 1);
@@ -79,6 +78,8 @@ export function validateCommandArgs(state: CliState): void {
     throw Error("--fast and --no-exec are mutually exclusive");
   if (new Set(args).size !== args.length) throw Error("Duplicate flag");
   if (command === "manifest") {
+    if (state.options.has("--report-dir"))
+      throw Error("--report-dir is only available with check");
     if (args.length !== 1 || args[0] !== "update")
       throw Error("Usage: verdictgate manifest update [--config path]");
     return;
@@ -169,6 +170,7 @@ export function resolveRepoContext(state: CliState): RepoContext {
 export type LoadedCheckSettings = {
   unsafe: boolean;
   configSource: "external" | "repo" | "default";
+  configSha256: string | null;
   settings: Config;
   manifestPath: string;
   protectedManifests: Set<string>;
@@ -184,15 +186,11 @@ export function loadCheckSettings(
   const unsafe = sets.some((rows) =>
     rows.some((r) => /^\.verdictgate\.json$/i.test(r.file)),
   );
-  const configSource = external
-    ? "external"
-    : !unsafe && existsSync(".verdictgate.json")
-      ? "repo"
-      : "default";
-  const settings: Config =
+  const { settings, configSha256 } =
     unsafe && !external
-      ? { allowlist: [], timeoutMs: 60000 }
-      : config(external);
+      ? { settings: { allowlist: [], timeoutMs: 60000 }, configSha256: null }
+      : configWithProvenance(external);
+  const configSource = external ? "external" : configSha256 ? "repo" : "default";
   const manifestPath = settings.manifest?.path ?? DEFAULT_MANIFEST_PATH;
   // Custom manifests may not have a source extension or any textual diff rows.
   const canonical = (name: string) =>
@@ -205,6 +203,7 @@ export function loadCheckSettings(
   return {
     unsafe,
     configSource,
+    configSha256,
     settings,
     manifestPath,
     protectedManifests,

@@ -95,6 +95,7 @@ export type SnapshotCheckInput = {
 
 export type SnapshotCheckResult = {
   configSource: "external" | "repo" | "default";
+  configSha256: string | null;
   packageCoverage: PackageCoverage | undefined;
   parseConfidence: "structural" | "heuristic";
   evidenceFresh: boolean;
@@ -554,6 +555,7 @@ export async function runCheckInSnapshot(
   const {
     unsafe,
     configSource,
+    configSha256,
     settings,
     manifestPath,
     protectedManifests,
@@ -616,15 +618,19 @@ export async function runCheckInSnapshot(
     if (completeness.incompleteReasons.length > 0) data.incomplete = true;
     return {
       configSource,
+      configSha256,
       packageCoverage: undefined,
       parseConfidence: "structural",
       evidenceFresh: true,
       evidence: {
         status: "not_applicable",
         method: "none",
-        reason: range.treeSha
-          ? "No staged changes; no gates executed"
-          : "No changes against base; no gates executed",
+        reason:
+          `${note}; no gates executed. Use evidence.status=not_applicable` +
+          (data.incomplete
+            ? " and coverage.complete=false. See coverage.completeness.incompleteReasons for details"
+            : "") +
+          ". Legacy evidenceFresh=true is a compatibility flag only",
         fingerprint: null,
         limits: [],
       },
@@ -724,6 +730,7 @@ export async function runCheckInSnapshot(
 
   return {
     configSource,
+    configSha256,
     packageCoverage: manRes.packageCoverage,
     parseConfidence: scanRes.parseConfidence,
     evidenceFresh: evRes.evidenceFresh,

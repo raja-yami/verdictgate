@@ -20,6 +20,7 @@ function suite() {
     testsPassed: 0,
     testsFailed: 0,
     testsSkipped: 0,
+    testsDeselected: 0,
     expectedFailures: 0,
   };
 }
@@ -134,12 +135,13 @@ export function metrics(text: string) {
       flush();
       pending = "summary";
       for (const m of line.matchAll(
-        /(\d+) (passed|failed|failures?|errors?|skipped|todo|pending|xfailed|xpassed)\b/gi,
+        /(\d+) (passed|failed|failures?|errors?|skipped|todo|pending|xfailed|xpassed|deselected)\b/gi,
       )) {
         const n = +m[1],
           key = m[2].toLowerCase();
         if (key === "passed") current.testsPassed += n;
         else if (key === "xfailed") current.expectedFailures += n;
+        else if (key === "deselected") current.testsDeselected += n;
         else if (/^(skipped|pending|todo)$/.test(key))
           current.testsSkipped += n;
         else current.testsFailed += n;

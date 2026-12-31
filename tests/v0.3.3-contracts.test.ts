@@ -36,6 +36,7 @@ const V2_TOP_KEYS = [
   "workingTreeClean",
   "executionSource",
   "configSource",
+  "configSha256",
   "baseSha",
   "headSha",
   "treeSha",
@@ -60,6 +61,7 @@ const V2_SUMMARY_KEYS = [
   "gatesPassed",
   "gatesFailed",
   "testsSkipped",
+  "testsDeselected",
 ];
 
 const V2_COVERAGE_KEYS = [
@@ -96,6 +98,7 @@ const V2_GATE_KEYS = [
   "testsPassed",
   "testsFailed",
   "testsSkipped",
+  "testsDeselected",
   "expectedFailures",
   "failedTestIds",
   "errorTestIds",

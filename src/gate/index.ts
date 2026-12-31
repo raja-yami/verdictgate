@@ -2,7 +2,7 @@ import {contained} from "./path";
 import { existsSync, realpathSync } from "node:fs";
 
 import { detect } from "./stack-detector";
-import { run } from "./runner";
+import { GatePreflightError, run } from "./runner";
 import { isInfraGate } from "./failure";
 import { matchGlob } from "../scanner/glob";
 import { normalizePackage } from "../git/packages";
@@ -127,9 +127,9 @@ export async function execute(
           packages,
           exit: null,
           durationMs: Date.now() - start,
-          error: "INFRA: " + String(e),
+          error: "INFRA: " + String(e instanceof GatePreflightError ? e.cause : e),
           failureKind: "crash",
-          attempts: 1,
+          attempts: e instanceof GatePreflightError ? 0 : 1,
           exitCodeSigned: null,
           exitCodeLabel: null,
           signal: null,
@@ -178,9 +178,9 @@ export async function execute(
         directories,
         exit: null,
         durationMs: Date.now() - start,
-        error: "INFRA: " + String(e),
+        error: "INFRA: " + String(e instanceof GatePreflightError ? e.cause : e),
         failureKind: "crash",
-        attempts: 1,
+        attempts: e instanceof GatePreflightError ? 0 : 1,
         exitCodeSigned: null,
         exitCodeLabel: null,
         signal: null,

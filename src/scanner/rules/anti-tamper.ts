@@ -288,14 +288,7 @@ export function verdictConfigWeakened(before: string, after: string): string[] {
     )
       keys.push("retries");
   } else if (Object.hasOwn(nextObj, "retries")) {
-    if (
-      typeof nextObj.retries !== "number" ||
-      !Number.isInteger(nextObj.retries) ||
-      nextObj.retries < 0 ||
-      nextObj.retries > 2 ||
-      nextObj.retries > 0
-    )
-      keys.push("retries");
+    if (nextObj.retries !== 0) keys.push("retries");
   }
 
   const oldAllow = Array.isArray(oldObj.allowlist)

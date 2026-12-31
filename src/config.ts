@@ -1,4 +1,5 @@
 import { win32,posix,basename } from "node:path";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import type { Category, Config, GateConfig, ReportFormat, Waiver } from "./types";
 import { registry, nonWaivableRules } from "./scanner/registry";
@@ -301,20 +302,29 @@ export function validateConfigData(
 }
 
 export function config(external?: string): Config {
+  return configWithProvenance(external).settings;
+}
+
+export function configWithProvenance(external?: string): {
+  settings: Config;
+  configSha256: string | null;
+} {
   const path = external ?? ".verdictgate.json";
+  let bytes: Buffer | undefined;
   let data: unknown;
   try {
-    data =
-      external !== undefined || existsSync(path)
-        ? JSON.parse(readFileSync(path, "utf8"))
-        : {};
+    if (external !== undefined || existsSync(path)) bytes = readFileSync(path);
+    data = bytes ? JSON.parse(bytes.toString("utf8")) : {};
   } catch (e) {
     throw Error(
       "Cannot read config " +
         basename(path) +
         ": " +
-        (e instanceof SyntaxError ? "invalid JSON" : String(e)),
+        (e instanceof SyntaxError ? "invalid JSON" : (e as NodeJS.ErrnoException).code ?? "read failed"),
     );
   }
-  return validateConfigData(data, path);
+  return {
+    settings: validateConfigData(data, basename(path)),
+    configSha256: bytes ? createHash("sha256").update(bytes).digest("hex") : null,
+  };
 }

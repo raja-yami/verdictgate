@@ -5,7 +5,7 @@ import type { GateResult, Receipt } from "../src/types";
 
 function baseV2Opts() {
   return {
-    version: "0.3.5",
+    version: "0.4.0",
     scope: "worktree" as const,
     head: "3566aef",
     strict: false,

@@ -6,6 +6,7 @@ export type ParsedTestReport = {
   testsPassed: number;
   testsFailed: number;
   testsSkipped: number;
+  testsDeselected?: number;
   expectedFailures: number;
   executedTestIds: string[];
   failedTestIds: string[];
