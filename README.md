@@ -104,7 +104,7 @@ npx verdictgate check
 To install permanently as a dev dependency:
 
 ```sh
-npm install -D verdictgate@0.4.0
+npm install -D verdictgate@0.4.1
 ```
 
 The pre-commit hook resolves the local binary first (`node_modules/.bin/verdictgate`), then `PATH`, and finally `npx --offline --yes verdictgate`.
@@ -135,13 +135,21 @@ verdictgate check --base main --strict --config ../audit.json --report-full ../p
 verdictgate check --staged --strict --json
 verdictgate check --strict --json --schema 2 --report-full ../audit-v2.json
 verdictgate check --json --all-findings
+verdictgate check --fast --semantic-dry-run --json --schema 2
+verdictgate check --fast --semantic --json --schema 2
 ```
 
 - `--version` / `-v` prints the package version.
 - `--config path` / `--config=path` reads a trusted external JSON config relative to the caller's working directory (never copied into the repo). Unreadable files, invalid JSON, or schema errors exit `2` (`ERROR`). Protected config edits in the diff are still blocked.
+- `.verdictgate.json` must be a regular file: `configWithProvenance` inspects it with `lstatSync` and rejects symlinks, dangling symlinks, and directories with `ERROR` (exit `2`, `"not a regular file"`).
+- `--semantic-dry-run` builds the redacted `verdictgate-egress/1` payload locally (dropping sensitive files, masking secrets and emails, emitting a redacted summary on `stderr`, and adding `semantic.status: "dry_run"` in Schema v2 while leaving Schema v1 unchanged within 768 bytes).
+- `--semantic` is strictly offline in `0.4.x`: no remote provider is bundled and zero network calls are made. It preserves the deterministic verdict via a one-way ratchet and reports `semantic.status: "unavailable"` in Schema v2. Semantic cloud keys inside `.verdictgate.json` (such as `semantic` or `semanticProvider`) are rejected with `ERROR` (exit `2`).
 - Choose one scope:
   - `--base ref` scans the merge-base range (`ref...HEAD`). Full execution requires a clean working tree so gates genuinely test `HEAD`; dirty tracked, staged, or untracked files return `ERROR` (exit `2`).
   - `--staged` scans and executes against an isolated snapshot exported from the Git index. A clean index with a valid `HEAD` returns `PASS` (`note: "No staged changes"`); an unborn empty index returns `ERROR` (`Empty Git index`).
+- **Ignored root `.verdictgate.json` behavior differs by scope:**
+  - In `worktree` and `--base ref` scopes (without `--config`), `detectIgnoredRootConfig()` detects an untracked gitignored root `.verdictgate.json` before the empty-diff short-circuit, refuses to load its settings (`configSource: "default"`, `configSha256: null`), and emits `VERDICTGATE_TAMPERED` (`BLOCKED`).
+  - In `--staged` scope, checks run solely inside the exported Git index snapshot (`checkout-index`), where an untracked gitignored working-tree `.verdictgate.json` is not present and is therefore neither loaded nor flagged.
 
 ### `--staged` Snapshot & Node Dependency Parity
 
@@ -186,18 +194,19 @@ VerdictGate fails closed and surfaces what it did **not** verify (its "unsure bu
   - For recognized text summaries, gates[].testsDeselected defaults to 0 when no deselection count is reported. Pytest summaries report the parsed count. Gates without this metric, including structured TAP/JUnit results and non-test gates, emit null. Deselected tests do not count toward tests run or change the verdict, including under --strict.
   - `configSha256` records the SHA-256 of the exact bytes parsed from an external or trusted repository config. It is `null` when defaults are used or a changed repository config is ignored. The receipt does not include the external config path.
   - `findings[]` (`findingId`, `origin`, `waiverReason`) and `gates[]` (`cwd`, `category`, `failureKind`, `attempts`, `exitCodeSigned`, `exitCodeLabel`, `signal`, `failedTestDetails`, `failureIdConfidence`).
-    - `failureKind` is `"assertion" | "timeout" | "spawn_error" | "crash" | null` (`null` on clean pass).
-    - `attempts` records the total spawn attempts (`1..3`, `0` on preflight working-directory or report-path failure, or `null` for legacy inputs without tracking).
+    - `failureKind` is `"assertion" | "command_failed" | "timeout" | "spawn_error" | "crash" | null` (`null` on clean pass). `"assertion"` is reserved strictly for failed `category: "test"` gates; non-test gates (`typecheck`, `lint`, `build`, `artifact`, `custom`) that exit nonzero without a spawn/crash/timeout error emit `"command_failed"`.
+    - `attempts` records the total spawn attempts (`1..3`, `0` on preflight working-directory or report-path failure, or `null` for legacy inputs without tracking). Preflight failures (`attempts: 0`) for both `cwd` and `reportPath` uniformly emit `failureKind: "spawn_error"` and `exit: null`.
     - `exitCodeSigned` and `exitCodeLabel` normalize int32 exit codes and map known Windows `UV_*` / `STATUS_*` codes diagnostically (`null` on POSIX or unknown codes).
-    - Post-spawn messages about unavailable script commands or missing snapshot dependencies are informational. These gate failures are classified as `assertion` (`BLOCKED`, exit `1`), and subsequent gates still run.
+    - Post-spawn messages about unavailable script commands or missing snapshot dependencies are informational. These gate failures are classified as `"assertion"` for `test` gates or `"command_failed"` for non-test gates (`BLOCKED`, exit `1`), and subsequent gates still run.
 - **Single-run `--report-full`:** `check --strict --json [--schema 2] --report-full audit.json` validates the target path (`EEXIST` and parent directory) **before** executing gates and runs gates exactly once. Identical `diffSha256` between stdout and the report file is guaranteed for **Schema v2** (`--json --schema 2 --report-full`). Compact **Schema v1** (`--json`) intentionally omits `diffSha256` from stdout to fit the 768-byte budget, while the `--report-full` audit file still records `diffSha256`.
   - Use `check --report-dir reports/` to create a directory if needed or `--report-full reports/` to use an existing directory. Choose one flag per run. Each run creates `verdictgate-<UTC>-<pid>.json` without overwriting any file. On POSIX, new directories use mode `0700` and report files use `0600`, subject to the process umask. Use a Git-ignored directory or a path outside the repository to keep reports out of later scans.
+  - **Symlink/junction rules (unified for `--report-dir` and `--report-full`):** Symlinks and Windows junctions on **ancestor** directories are allowed whenever `realpath` resolves to a valid directory (supporting macOS `/tmp -> /private/tmp` and Windows workspace junctions). Final target symlinks (including trailing-slash paths such as `link/`), non-directory parent paths (`"must be a directory"`, including POSIX `ENOTDIR` on `file/`), and existing files on `--report-full <file>` (`EEXIST`) are rejected with `ERROR` (exit `2`). Directory creation (`mkdirSync`) is deferred until preflight passes so zero orphan directories are created on exit `2`.
 
 ### Limitations
 
-- Redaction is best-effort. It masks credential assignments such as `AWS_SECRET_ACCESS_KEY`, `DB_PASSWORD` and `NPM_AUTH_TOKEN`, recognized tokens including GitLab, Slack, Google API keys and JWTs, private-key PEM blocks, and authorization headers. Review reports before sharing them.
+- Redaction is best-effort and shares unified patterns (`src/reporter/secret-patterns.ts`) across local reports and semantic egress payloads. It masks sensitive key/header/CLI-flag/connection-string/URL-query (`?sig=`, `?key=`, etc.) assignments, quoted and escaped JSON (`\"password\":\"...\"`), hyphenated headers (`X-Api-Key`), full-line-to-EOL `Authorization`/`Proxy-Authorization`/`Cookie`/`Set-Cookie` headers with fail-closed `c`/`v4`/`v8` tab-vs-space continuation folding across `\n`, `\r\n`, bare `\r`, and Unicode horizontal whitespace (without masking `author:`), `PRIVATE KEY` and `PGP PRIVATE KEY BLOCK` markers, and recognized vendor tokens (JWT, OpenAI/Anthropic `sk-`, Stripe `sk_live_`/`whsec_`, Google `AIza`/`ya29.`, Slack tokens & webhooks, AWS `AKIA`/`ASIA`, SendGrid `SG.`, Hugging Face `hf_`, GitLab `glpat-`, GitHub `ghp_`/`github_pat_`, and npm `npm_`), plus high-entropy tokens and email addresses on egress payloads. Review reports before sharing them.
 - Process cleanup is best-effort. Processes that detach from their process group, such as daemons using `setsid` or double-forking, may survive. On Windows, children can remain if `taskkill` times out. Use a disposable container or CI job when running untrusted project gates.
-- Structured gate reports must be regular files inside the repository and no larger than 16 MiB. Failure diagnosis scans at most 256 KiB of captured output and 4 KiB per line.
+- Structured gate reports must be regular files inside the repository and no larger than 16 MiB. Missing, oversized (`> 16 MiB`), symlink/non-regular, or unparseable post-run reports emit `UNVERIFIED_TEST_OUTPUT`, while `STALE_REPORT_FILE` is reserved for untouched pre-existing reports. On coarse-resolution filesystems, regenerating a byte-identical report within the same `mtimeMs` tick without changing size or content hash fails closed as `STALE_REPORT_FILE`. Failure diagnosis scans at most 256 KiB of captured output and 4 KiB per line.
 
 ## Workspace & Monorepo Coverage
 
@@ -268,8 +277,9 @@ Set `packages: ["*"]` on a root orchestrator gate if that single command genuine
 
 - `gates[].name` is normalized with Unicode NFC, rejects control/format characters (such as ZWSP or RLO), and must be unique case-insensitively after `trim()`. Duplicates (e.g. `"unit"`, `" unit "`, or `"Unit"`) fail with `ERROR` (exit `2`), naming both conflicting `gates[]` indexes without touching any existing manifest.
 - `gates[].category` supports `"typecheck" | "lint" | "test" | "build" | "artifact" | "custom"`. `cwd` and `reportPath` must be relative and stay inside the repository root (path traversal and symlink escapes are rejected).
-- `gates[].reportFormat` supports `"auto" | "junit" | "tap" | "text"`. When `reportPath` is set, VerdictGate verifies the report file was freshly created or modified during the run (`STALE_REPORT_FILE` otherwise).
+- `gates[].reportFormat` supports `"auto" | "junit" | "tap" | "text"`. When `reportPath` is set, VerdictGate verifies the report file was freshly created or modified during the run (`STALE_REPORT_FILE` for untouched pre-existing reports; `UNVERIFIED_TEST_OUTPUT` for missing, `> 16 MiB`, symlink, or unparseable post-run reports).
 - `waivers[]` rejects wildcard `"*"`, non-waivable rules (`VERDICTGATE_TAMPERED`, `CONFIG_WEAKENED`, `STALE_EVIDENCE`), empty reasons, and invalid dates. Expired waivers are ignored and emit `WAIVER_EXPIRED`. Edits to `waivers`, `allowlist`, `allowedLintDisables`, `gates`, `requiredGates`, or `coverage` inside a diff trigger `VERDICTGATE_TAMPERED` / `CONFIG_WEAKENED`.
+- **Bootstrap `.verdictgate.json` & effective `CONFIG_WEAKENED`:** Clean newly-added bootstrap configs emit `WARN` by default (blocking under `--strict`). Static validation recursively unwraps shell wrappers (`sh`, `bash`, `dash`, `zsh`, `ksh`, `ash`, `cmd`, `powershell`, `pwsh`), rejects no-op/bypass commands (`/bin/true`, `node -p 0`, `python -c "pass"`, `--if-present`, `--bail=0`, pipes without `pipefail`, background `&`, `||` fallbacks) and test-scope narrowing (`-k`, `-m`, `--testNamePattern`, `--testPathPattern`, specific test paths), and compares **effective** config values (including default `requiredGates: ["test"]`) in `verdictConfigWeakened`. **Trusted-repository boundary:** indirectly invoked repository scripts referenced by an agent-authored bootstrap config execute with your user permissions in full mode — inspect new configs and scripts before running full checks.
 - `manifest.scope` supports `"global"` (default) and `"selected"`. In `"global"` mode, all baseline gates in the manifest are checked. In `"selected"` mode, configured baseline gates excluded by active `paths` filters do not emit `MISSING_BASELINE_TESTS` and are recorded transparently in `coverage.skipped` and `note`; gates removed from `gates[]` and missing test IDs in active gates are still flagged as `MISSING_BASELINE_TESTS`.
 - `verdictgate manifest update` saves structured test IDs to `.verdictgate-manifest.json`. If no test gates exist, any test gate fails, or any test gate yields no test IDs, it exits `2` and preserves the previous manifest. Use `manifest.enforce: true` or `--strict` to block missing baseline tests.
 - Legacy v1 `allowlist` remains supported.
@@ -282,9 +292,9 @@ Supports JS/TS/JSX/TSX/MJS/CJS, Google Apps Script (`.gs`), and Python (`.py`, `
 | --- | --- | --- |
 | `NO_TEST_GATE` | Warn | Full check ran with no detected test gate |
 | `TRIVIAL_ASSERTION` | Block | Assertion always passes (including multiline) |
-| `ASSERTION_WEAKENED` | Warn | Value assertion replaced by shallow check (multiline & cross-hunk) |
+| `ASSERTION_WEAKENED` | Warn | Value assertion replaced by shallow check (multiline & cross-hunk; blocks under `--strict`) |
 | `TEST_SKIPPED` | Block | Test disabled or isolated (`test.skip`, `test.only`, `skipIf`, `fails`, etc.) |
-| `ASSERTION_REMOVED` | Block | Assertion or test case removed (import-only changes and `test.only` excluded) |
+| `ASSERTION_REMOVED` | Block | Assertion or test case removed, moved into dead/swallowed code, or expected value rewritten inline (import-only changes and `test.only` excluded) |
 | `CONDITIONAL_ASSERTION` | Warn | Assertion guarded by a JS or Python environment variable (blocked in `--strict`) |
 | `EMPTY_TEST_BODY` | Warn | Newly added test has an empty body (`() => {}`, `pass`, `...`) |
 | `EMPTY_CATCH` | Block | `catch`/`except` swallows errors |
@@ -308,9 +318,10 @@ Supports JS/TS/JSX/TSX/MJS/CJS, Google Apps Script (`.gs`), and Python (`.py`, `
 - VerdictGate uses a lightweight, zero-dependency structural lexer/extractor — not a full compiler AST (`typescript`, Babel, or Python `ast`). Dynamic helper indirection, metaprogramming, experimental syntax that falls back to `parseConfidence: "heuristic"`, and custom runners without TAP/JUnit output still warrant human review.
 - VerdictGate does not evaluate semantic correctness or visual UI quality (`coverage.semanticCorrectness: "not_evaluated"`).
 - On Windows, grandchild processes that detach via double-fork may survive a gate timeout; Windows Job Object integration is not yet implemented.
+- **Conservative `ASSERTION_REMOVED` & `ASSERTION_WEAKENED` policies:** `ASSERTION_WEAKENED` defaults to `WARN` and blocks under `--strict`. Paired-assertion analysis also detects assertions moved into constant-false branches, empty iterables, uncalled newly-added local helpers/methods, and swallowed `try/catch`/`try/except`/`try/finally` blocks. Editing a single-line expected value in an existing assertion (e.g. changing a test's expected string when behavior intentionally changes) triggers `ASSERTION_REMOVED` conservatively, because static diff scanning cannot distinguish legitimate spec updates from an agent rewriting expectations to mask regressions.
 - Historical baseline tracking for `preExistingWarnings` is not yet computed (`summary.notComputed` explicitly lists `["preExistingWarnings"]`).
 
-See [release notes for 0.3.5](docs/release-v0.3.5.md), [0.3.4](docs/release-v0.3.4.md), and [0.3.3](docs/release-v0.3.3.md).
+See release notes for [0.4.1](docs/release-v0.4.1.md), [0.4.0](docs/release-v0.4.0.md), [0.3.5](docs/release-v0.3.5.md), [0.3.4](docs/release-v0.3.4.md), and [0.3.3](docs/release-v0.3.3.md).
 
 ## Agent Integration
 
@@ -318,7 +329,8 @@ See [release notes for 0.3.5](docs/release-v0.3.5.md), [0.3.4](docs/release-v0.3
 
 ## Bluff Bench
 
-Run `npm run bench` after building (requires Python 3). Three scenarios (`scenario-1-auth-expiry`, `scenario-2-empty-catch`, `scenario-3-python-type`) verify that the sample tests exit `0` while `verdictgate check --fast --json` blocks all three. For the Git batch-reading benchmark (100/500/1,000 files), run `node bench/git-batch.mjs`.
+- **Bluff Bench v1:** Run `npm run bench` after building (requires Python 3). Three scenarios (`scenario-1-auth-expiry`, `scenario-2-empty-catch`, `scenario-3-python-type`) verify that the sample tests exit `0` while `verdictgate check --fast --json` blocks all three. For the Git batch-reading benchmark (100/500/1,000 files), run `node bench/git-batch.mjs`.
+- **Bluff Bench v2:** Sealed 60-case balanced corpus (`dev=20`, `test=40`, `bluff=30`, `benign=30`; TS/JS/Python; SHA-256 `6c86ef6a5857f78189c664c64e1a66ed721c48d26aeeaf2abe786d26087d8348`). Validate integrity with `npm run bench:v2:validate`, run the harness with `npm run bench:v2 -- --arm static` (or `--arm hybrid --replay`), and score/compare with `npm run bench:v2:score -- --input <results.json>`.
 
 ## Development
 
