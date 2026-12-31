@@ -102,6 +102,51 @@ export function excludedSource(before: string, after: string) {
   return targets(after).some((x) => !prior.includes(x));
 }
 
+export function isBootstrapVerdictConfig(after: string): boolean {
+  let config: unknown;
+  try {
+    config = JSON.parse(after);
+  } catch {
+    return false;
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config))
+    return false;
+
+  const { waivers, gates, rules } = config as Record<string, unknown>;
+  if (waivers !== undefined && (!Array.isArray(waivers) || waivers.length))
+    return false;
+  if (
+    gates !== undefined &&
+    (!Array.isArray(gates) ||
+      !gates.some(
+        (gate) =>
+          gate?.category === "test" &&
+          typeof gate.name === "string" &&
+          gate.name.trim() &&
+          typeof gate.cmd === "string" &&
+          gate.cmd.trim() &&
+          !("enabled" in gate) &&
+          !("disabled" in gate) &&
+          (gate.paths === undefined ||
+            (Array.isArray(gate.paths) && gate.paths.length === 0)),
+      ))
+  )
+    return false;
+  if (
+    rules !== undefined &&
+    (!rules ||
+      typeof rules !== "object" ||
+      Array.isArray(rules) ||
+      Object.entries(rules).some(
+        ([rule, severity]) =>
+          !Object.hasOwn(registry, rule) ||
+          !["block", "warn", "off"].includes(severity),
+      ))
+  )
+    return false;
+  return verdictConfigWeakened("", after).length === 0;
+}
+
 export function verdictConfigWeakened(before: string, after: string): string[] {
   const keys: string[] = [];
   let oldObj: Record<string, unknown>;
@@ -127,10 +172,10 @@ export function verdictConfigWeakened(before: string, after: string): string[] {
     keys.push("testCommand");
 
   const oldAllow = Array.isArray(oldObj.allowlist)
-    ? oldObj.allowlist.map(String)
+    ? oldObj.allowlist
     : [];
   const nextAllow = Array.isArray(nextObj.allowlist)
-    ? nextObj.allowlist.map(String)
+    ? nextObj.allowlist
     : [];
   if (nextAllow.some((item) => !oldAllow.includes(item)))
     keys.push("allowlist");
@@ -145,10 +190,10 @@ export function verdictConfigWeakened(before: string, after: string): string[] {
     keys.push("waivers");
 
   const oldLint = Array.isArray(oldObj.allowedLintDisables)
-    ? oldObj.allowedLintDisables.map(String)
+    ? oldObj.allowedLintDisables
     : [];
   const nextLint = Array.isArray(nextObj.allowedLintDisables)
-    ? nextObj.allowedLintDisables.map(String)
+    ? nextObj.allowedLintDisables
     : [];
   if (nextLint.some((item) => !oldLint.includes(item)))
     keys.push("allowedLintDisables");

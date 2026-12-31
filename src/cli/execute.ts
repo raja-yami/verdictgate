@@ -9,7 +9,12 @@ import {
   loadManifest,
   saveManifest,
 } from "../gate/manifest";
-import { git, type AddedFileMeta } from "../git/diff-reader";
+import {
+  diffStageOf,
+  git,
+  isBootstrapConfigDiff,
+  type AddedFileMeta,
+} from "../git/diff-reader";
 import { captureFingerprint, type FingerprintCapture } from "../git/freshness";
 import { computePackageCoverage } from "../git/packages";
 import { detectSubmodules, type Scope } from "../git/scope";
@@ -23,7 +28,7 @@ import { receipt } from "../reporter/receipt";
 import { redact } from "../reporter/redact";
 import { applyWaivers, scanWithMeta, type FileContext } from "../scanner";
 import { matchGlob } from "../scanner/glob";
-import { registry } from "../scanner/registry";
+import { registry, source } from "../scanner/registry";
 import type {
   Category,
   CheatFinding,
@@ -123,7 +128,12 @@ function scanStage(
       skipped.splice(i, 1);
   let parseConfidence: "structural" | "heuristic" = "structural";
   const scannedFiles = new Set<string>();
-  const findings = sets.flatMap((rows) => {
+  const findings: CheatFinding[] = [];
+  const sourceByStage = new Map<"staged" | "unstaged", Line[]>([
+    ["staged", []],
+    ["unstaged", []],
+  ]);
+  for (const rows of sets) {
     const fresh = new Set<string>();
     for (const [file, name] of [
       [".agents/skills/verdictgate/SKILL.md", "SKILL.md"],
@@ -146,6 +156,14 @@ function scanStage(
         scannedFiles.add(row.file);
       }
     }
+    if (
+      filteredRows.length &&
+      !isBootstrapConfigDiff(rows) &&
+      filteredRows.every((r) => source.test(r.file))
+    ) {
+      sourceByStage.get(diffStageOf(rows))!.push(...filteredRows);
+      continue;
+    }
     const res = scanWithMeta(
       filteredRows,
       settings.allowlist,
@@ -153,8 +171,30 @@ function scanStage(
       { fileContexts, rules: settings.rules },
     );
     if (res.parseConfidence === "heuristic") parseConfidence = "heuristic";
-    return res.findings;
-  });
+    if (isBootstrapConfigDiff(rows)) {
+      for (const finding of res.findings) {
+        if (
+          finding.rule === "VERDICTGATE_TAMPERED" &&
+          finding.file === rows[0]?.file
+        ) {
+          finding.severity = "warn";
+          finding.message = "Bootstrap .verdictgate.json";
+        }
+      }
+    }
+    findings.push(...res.findings);
+  }
+  for (const stageRows of sourceByStage.values()) {
+    if (!stageRows.length) continue;
+    const res = scanWithMeta(
+      stageRows,
+      settings.allowlist,
+      settings.allowedLintDisables,
+      { fileContexts, rules: settings.rules },
+    );
+    if (res.parseConfidence === "heuristic") parseConfidence = "heuristic";
+    findings.push(...res.findings);
+  }
   for (const file of changedFiles) {
     if (
       protectedManifests.has(canonical(file)) &&

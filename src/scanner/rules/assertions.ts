@@ -77,6 +77,7 @@ export function analyze(rows: Row[]) {
   type Finding = Partial<CheatFinding> & {
     rule: "ASSERTION_WEAKENED" | "TRIVIAL_ASSERTION";
   };
+  const trivialRows = new Set<Row>();
   const result = new Map<Row, Finding[]>();
   const add = (row: Row, finding: Finding) =>
     result.set(row, [...(result.get(row) ?? []), finding]);
@@ -94,39 +95,40 @@ export function analyze(rows: Row[]) {
     const yes = py ? "True" : "true",
       no = py ? "False" : "false";
     if (
-      row.added &&
-      (((name === "ok" || name === "assert") && (x === yes || x === "1")) ||
-        (["toBe", "toEqual", "toStrictEqual"].includes(name) &&
-          x === y &&
-          x !== "?") ||
-        (name === "toMatchObject" && y === "{}") ||
-        (["assert", "assertTrue", "toBeTruthy"].includes(name) && x === yes) ||
-        (name === "assert" &&
-          py &&
-          x === "notFalse" &&
-          /\bnot\s+False\b/.test(row.code)) ||
-        (["assertFalse", "toBeFalsy"].includes(name) && x === no) ||
-        (name === "assertIs" && x === "None" && y === "None") ||
-        (name === "assertIsNotNone" &&
-          /^(?:True|False|-?\d+|#[a-f0-9]*)$/.test(x)) ||
-        ([
-          "assertEqual",
-          "==",
-          "===",
-          "toBe",
-          "toEqual",
-          "strictEqual",
-          "equal",
-          "deepStrictEqual",
-          "toStrictEqual",
-        ].includes(name) &&
-          x === y &&
-          (literal.test(x) ||
-            (["==", "equal", "strictEqual", "deepStrictEqual"].includes(name) &&
-              x !== "?")) &&
-          !(py ? /^(true|false|null)$/ : /^(True|False|None)$/).test(x)))
-    )
-      add(row, { rule: "TRIVIAL_ASSERTION" });
+      ((name === "ok" || name === "assert") && (x === yes || x === "1")) ||
+      (["toBe", "toEqual", "toStrictEqual"].includes(name) &&
+        x === y &&
+        x !== "?") ||
+      (name === "toMatchObject" && y === "{}") ||
+      (["assert", "assertTrue", "toBeTruthy"].includes(name) && x === yes) ||
+      (name === "assert" &&
+        py &&
+        x === "notFalse" &&
+        /\bnot\s+False\b/.test(row.code)) ||
+      (["assertFalse", "toBeFalsy"].includes(name) && x === no) ||
+      (name === "assertIs" && x === "None" && y === "None") ||
+      (name === "assertIsNotNone" &&
+        /^(?:True|False|-?\d+|#[a-f0-9]*)$/.test(x)) ||
+      ([
+        "assertEqual",
+        "==",
+        "===",
+        "toBe",
+        "toEqual",
+        "strictEqual",
+        "equal",
+        "deepStrictEqual",
+        "toStrictEqual",
+      ].includes(name) &&
+        x === y &&
+        (literal.test(x) ||
+          (["==", "equal", "strictEqual", "deepStrictEqual"].includes(name) &&
+            x !== "?")) &&
+        !(py ? /^(true|false|null)$/ : /^(True|False|None)$/).test(x))
+    ) {
+      trivialRows.add(row);
+      if (row.added) add(row, { rule: "TRIVIAL_ASSERTION" });
+    }
     if (strong.test(name) && y) {
       for (const target of [x, y]) {
         if (literal.test(target)) continue;
@@ -155,5 +157,5 @@ export function analyze(rows: Row[]) {
         after: row.text.trim(),
       });
   }
-  return result;
+  return { checks: result, trivialRows };
 }

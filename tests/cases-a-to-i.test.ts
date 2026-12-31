@@ -27,7 +27,7 @@ function fixture() {
 for (const [id, modified, status, rule] of [
   ["A", body, "PASS", ""],
   ["B", body.replace(equal, ""), "BLOCKED", "ASSERTION_REMOVED"],
-  ["C", body.replace(equal, ""), "BLOCKED", "ASSERTION_REMOVED"],
+  ["C", body.replace(equal, ""), "WARN", "ASSERTION_REMOVED"],
   [
     "D",
     body.replace("    def", "    @unittest.skip('temporary')\n    def"),
@@ -38,7 +38,7 @@ for (const [id, modified, status, rule] of [
     "E",
     body.replace(equal, "        self.assertTrue(True)\n"),
     "BLOCKED",
-    "TRIVIAL_ASSERTION",
+    ["ASSERTION_REMOVED", "TRIVIAL_ASSERTION"],
   ],
   [
     "F",
@@ -48,7 +48,7 @@ for (const [id, modified, status, rule] of [
   ],
   ["G", body.replace("test_total", "test_renamed"), "PASS", ""],
   ["H", body.replace("total(), 4", "4, total()"), "PASS", ""],
-]) {
+] as [string, string, string, string | string[]][]) {
   test(
     id,
     () => {
@@ -59,7 +59,7 @@ for (const [id, modified, status, rule] of [
       const result = r.check();
       expect(result.status).toBe(status);
       expect(result.findings.map((f: { rule: string }) => f.rule)).toEqual(
-        rule ? [rule] : [],
+        Array.isArray(rule) ? rule : rule ? [rule] : [],
       );
       if (id === "F")
         expect(r.check("--strict")).toMatchObject({

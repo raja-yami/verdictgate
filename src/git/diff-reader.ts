@@ -8,6 +8,7 @@ import { lexer } from "../scanner/prefilter";
 import { source, protectedPath, configuration } from "../scanner/registry";
 import {
   excludedSource,
+  isBootstrapVerdictConfig,
   noopChanges,
   verdictConfigWeakened,
 } from "../scanner/rules/anti-tamper";
@@ -22,7 +23,20 @@ export type AddedFileMeta = {
 };
 
 const ARCHIVE_RE = /\.(?:zip|tar|tgz|gz|bz2|xz|7z|rar)$/i;
+const VERDICT_CONFIG_RE = /^\.verdictgate\.json$/i;
 const max = 1024 * 1024;
+
+// The CLI forwards the same row arrays for working-tree and snapshot checks.
+const bootstrapConfigRows = new WeakSet<Line[]>();
+const diffStageRows = new WeakMap<Line[], "staged" | "unstaged">();
+
+export function isBootstrapConfigDiff(rows: Line[]): boolean {
+  return bootstrapConfigRows.has(rows);
+}
+
+export function diffStageOf(rows: Line[]): "staged" | "unstaged" {
+  return diffStageRows.get(rows) ?? "unstaged";
+}
 
 export function git(...args: string[]) {
   return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
@@ -183,8 +197,30 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
     }
   }
 
+  const configItems = items.filter(
+    ({ old, file }) => VERDICT_CONFIG_RE.test(old) || VERDICT_CONFIG_RE.test(file),
+  );
+  const addition = configItems[0];
+  const bootstrapAddition =
+    addition?.kind === "A" &&
+    configItems.every(
+      ({ kind, old, file }) =>
+        old === addition.file &&
+        file === addition.file &&
+        (kind === "A" || kind === "M"),
+    )
+      ? addition
+      : undefined;
+  const baseConfigSpec =
+    bootstrapAddition && range?.baseSha && range.baseSha !== range.start
+      ? range.baseSha + ":" + bootstrapAddition.file
+      : undefined;
+  if (baseConfigSpec) batchSpecs.push(baseConfigSpec);
+
   // Batch fetch all needed Git objects in at most two git cat-file processes.
   const objects = batchReadObjects(batchSpecs, max);
+  const bootstrapCandidates: Line[][] = [];
+  const configWeaknesses: (() => void)[] = [];
 
   // Batch parse unified diffs once per stage instead of spawning git diff per file.
   const stageDiffs = new Map<boolean, Map<string, Line[]>>();
@@ -382,9 +418,25 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
         rows[0];
       if (row) row.weakened = true;
     };
-    if (/^\.verdictgate\.json$/i.test(file)) {
+    if (VERDICT_CONFIG_RE.test(file)) {
       const weakKeys = verdictConfigWeakened(before, after);
-      for (const key of weakKeys) markWeak(key);
+      configWeaknesses.push(() => {
+        for (const key of weakKeys) markWeak(key);
+      });
+      if (
+        bootstrapAddition?.file === file &&
+        (!baseConfigSpec || objects.get(baseConfigSpec)?.exists === false) &&
+        isBootstrapVerdictConfig(after)
+      ) {
+        const regularFile =
+          afterRev === null ||
+          /^100(?:644|755) /.test(
+            afterRev
+              ? git("ls-tree", afterRev, "--", file)
+              : git("ls-files", "--stage", "--", file),
+          );
+        if (regularFile) bootstrapCandidates.push(rows);
+      }
     }
     if (/(?:^|\/)tsconfig[^/]*\.json$/i.test(file)) {
       if (before.replace(/\s/g, "") === after.replace(/\s/g, ""))
@@ -400,7 +452,15 @@ export function changes(snippet: string, range?: import("./scope").Scope) {
       const prev = fileContexts.get(file);
       fileContexts.set(file, { before: prev ? prev.before : before, after });
     }
+    diffStageRows.set(rows, stage ? "staged" : "unstaged");
     sets.push(rows);
+  }
+
+  // Require every visible version to qualify, including staged and unstaged edits.
+  if (bootstrapCandidates.length === configItems.length) {
+    for (const rows of bootstrapCandidates) bootstrapConfigRows.add(rows);
+  } else {
+    for (const markWeakness of configWeaknesses) markWeakness();
   }
 
   return {

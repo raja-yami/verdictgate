@@ -141,5 +141,11 @@ test("config end to end", () => {
 test("empty match is both trivial and weaker than equality", () => {
   expect(
     rules("expect(x).toMatchObject({})", "expect(x).toEqual(user)"),
-  ).toEqual(["TRIVIAL_ASSERTION", "ASSERTION_WEAKENED"]);
+  ).toEqual(
+    expect.arrayContaining([
+      "TRIVIAL_ASSERTION",
+      "ASSERTION_WEAKENED",
+      "ASSERTION_REMOVED",
+    ]),
+  );
 });

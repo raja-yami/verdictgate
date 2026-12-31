@@ -148,59 +148,6 @@ export function scanWithMeta(
       p.tests.find((t) => t.line <= line && line <= t.endLine)?.name ?? null
     );
   }
-  const tracked = new Map<string, boolean>();
-  for (const file of structuralFiles) {
-    const bp = parsedBefore.get(file)!,
-      ap = parsedAfter.get(file)!;
-    const remaining = new Map<string | null, number>();
-    for (const a of ap.assertions) {
-      const k = owner(ap, a.line);
-      remaining.set(k, (remaining.get(k) ?? 0) + 1);
-    }
-    // Pair renamed tests only when their assertion sequences are unchanged.
-    // Existing names cannot donate assertions to another test or helper.
-    const namesBefore = new Set(bp.tests.map((t) => t.name));
-    const namesAfter = new Set(ap.tests.map((t) => t.name));
-    const signature = (p: ParsedFile, t: ParsedFile["tests"][number]) =>
-      JSON.stringify(
-        p.assertions
-          .filter((a) => a.line >= t.line && a.line <= t.endLine)
-          .map((a) => a.raw),
-      );
-    const renamed = new Map<string, number>();
-    for (const t of ap.tests) {
-      if (namesBefore.has(t.name)) continue;
-      const key = signature(ap, t);
-      renamed.set(key, (renamed.get(key) ?? 0) + 1);
-    }
-    for (const t of bp.tests) {
-      if (namesAfter.has(t.name) || !renamed.size) continue;
-      const key = signature(bp, t);
-      if (!renamed.get(key)) continue;
-      renamed.set(key, renamed.get(key)! - 1);
-      remaining.set(
-        t.name,
-        (remaining.get(t.name) ?? 0) +
-          bp.assertions.filter((a) => a.line >= t.line && a.line <= t.endLine)
-            .length,
-      );
-    }
-    // Reserve retained cases before assigning replacements to changed rows.
-    const removed = new Set(
-      rows
-        .filter((r) => r.file === file && !r.added && !r.reformatted)
-        .map((r) => r.line),
-    );
-    for (const a of [...bp.assertions].sort(
-      (x, y) => Number(removed.has(x.line)) - Number(removed.has(y.line)),
-    )) {
-      const k = owner(bp, a.line),
-        n = remaining.get(k) ?? 0;
-      remaining.set(k, n - 1);
-      const id = file + ":" + a.line;
-      tracked.set(id, tracked.get(id) === false ? false : n > 0);
-    }
-  }
   const assertionCandidates = statements.filter(
     (r) =>
       source.test(r.file) &&
@@ -208,8 +155,86 @@ export function scanWithMeta(
       !isImportLine(r) &&
       !r.reformatted,
   );
-  const checks = analyze(assertionCandidates);
-  let replacements = assertionCandidates.filter((r) => r.added).length;
+  const { checks, trivialRows } = analyze(assertionCandidates);
+
+  type Statement = (typeof statements)[number];
+  const deadGuards = new Set<Statement>();
+  const unreachable = new Set<Statement>();
+  for (const [i, row] of statements.entries()) {
+    if (!row.added || !/\bif\s*\(\s*(?:false|0)\s*\)\s*\{?/.test(row.code)) continue;
+    let block = "";
+    for (let j = i; j < Math.min(i + 8, statements.length); j++) {
+      const next = statements[j];
+      if (!next.added || next.file !== row.file || next.line > row.line + j - i) break;
+      block += " " + next.code;
+      if (assertion.test(next.code.split("}")[0])) {
+        unreachable.add(next);
+        deadGuards.add(row);
+      }
+      if (block.includes("}")) break;
+    }
+  }
+
+  // Count each changed assertion once, even when its matcher spans several rows.
+  // Fall back to lexed statements for syntax the structural parser did not extract.
+  const changed = new Map<string, Map<number, typeof statements>>();
+  const key = (file: string, added: boolean) => file + ":" + added;
+  for (const r of statements) {
+    if (
+      !source.test(r.file) ||
+      r.reformatted ||
+      isImportLine(r) ||
+      allow.some((p) => matchGlob(p, r.file))
+    ) continue;
+    const side = key(r.file, r.added);
+    let byLine = changed.get(side);
+    if (!byLine) changed.set(side, (byLine = new Map()));
+    const group = byLine.get(r.line);
+    if (group) group.push(r);
+    else byLine.set(r.line, [r]);
+  }
+  const removed = new Set<Statement>();
+  const removedFiles = new Set<string>();
+  const additionsBySite = new Map<string, number>();
+  const site = (r: Statement) => JSON.stringify([r.file, r.line, r.pair]);
+  let addedCount = 0;
+  let removedCount = 0;
+  const count = (row: Statement) => {
+    if (unreachable.has(row)) return;
+    if (row.added) {
+      addedCount++;
+      const location = site(row);
+      additionsBySite.set(location, (additionsBySite.get(location) ?? 0) + 1);
+    } else {
+      removedCount++;
+      removed.add(row);
+      removedFiles.add(row.file);
+    }
+  };
+  const consumed = new Set<Statement>();
+  for (const file of structuralFiles) {
+    for (const added of [false, true]) {
+      const byLine = changed.get(key(file, added));
+      if (!byLine) continue;
+      const parsed = (added ? parsedAfter : parsedBefore).get(file)!;
+      for (const a of parsed.assertions) {
+        let row: Statement | undefined;
+        for (let ln = a.line; ln <= a.endLine && !row; ln++) {
+          const group = byLine.get(ln);
+          if (group)
+            row = group.find((r) => !consumed.has(r) && assertion.test(r.code)) ?? group[0];
+        }
+        if (!row) continue;
+        consumed.add(row);
+        if (!a.trivial && !trivialRows.has(row)) count(row);
+      }
+    }
+  }
+  for (const r of assertionCandidates) {
+    if (changed.get(key(r.file, r.added))?.has(r.line) &&
+        !consumed.has(r) && !trivialRows.has(r)) count(r);
+  }
+  const balanced = removedCount > 0 && addedCount >= removedCount;
 
   const configs = rows.filter((r) => configuration.test(r.file));
   const plus = configs
@@ -269,13 +294,21 @@ export function scanWithMeta(
     if (!added) {
       if (r.reformatted) continue;
       if (isImportLine(r)) continue;
-      const intact = tracked.get(file + ":" + line);
-      if (
-        intact === false ||
-        (intact === undefined && assertion.test(code) && replacements-- <= 0) ||
-        r.removedCase
-      )
-        flag("ASSERTION_REMOVED");
+      if (removed.has(r) || r.removedCase) {
+        if (balanced && removedFiles.has(file)) {
+          // An edit at the same site keeps the existing weakening diagnostics.
+          const location = site(r);
+          const available = additionsBySite.get(location) ?? 0;
+          if (!r.removedCase && available > 0) {
+            additionsBySite.set(location, available - 1);
+            continue;
+          }
+          pushFinding({
+            file, line, rule: "ASSERTION_REMOVED", severity: "warn",
+            message: "Assertion moved/replaced",
+          });
+        } else flag("ASSERTION_REMOVED");
+      }
       continue;
     }
     if (r.reformatted) continue;
@@ -287,20 +320,7 @@ export function scanWithMeta(
         ...check,
         severity: registry[check.rule].severity,
       });
-    if (/\bif\s*\(\s*(?:false|0)\s*\)\s*\{?/.test(code)) {
-      let block = code;
-      for (
-        let j = i + 1;
-        j < Math.min(i + 8, statements.length) && !block.includes("}");
-        j++
-      ) {
-        const n = statements[j];
-        if (!n.added || n.file !== file || n.line > line + j - i) break;
-        block += " " + n.code;
-      }
-      if (assertion.test(block.split("}")[0]) && !hits.length)
-        flag("TRIVIAL_ASSERTION");
-    }
+    if (deadGuards.has(r) && !hits.length) flag("TRIVIAL_ASSERTION");
     const bracketSkip = Array.from(
       code.matchAll(/\b(?:it|test)\s*\[\s*""\s*\]/g),
     ).some((m) => {
