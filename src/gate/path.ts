@@ -6,32 +6,54 @@ import {
   openSync,
   readSync,
   realpathSync,
+  statSync,
 } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { isSafeRelativePath } from "../config";
 
 const DEFAULT_MAX_REPORT_BYTES = 16 * 1024 * 1024;
 
+function lstatOptional(p: string): {
+  stat: ReturnType<typeof lstatSync> | undefined;
+  enotdir: boolean;
+} {
+  try {
+    return { stat: lstatSync(p), enotdir: false };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") return { stat: undefined, enotdir: false };
+    if (code === "ENOTDIR") return { stat: undefined, enotdir: true };
+    throw error;
+  }
+}
+
 function resolveContained(root: string, cwd: string, name: string) {
   if (!isSafeRelativePath(name)) throw Error("Unsafe relative path");
   const target = resolve(cwd, name);
-  let stat;
-  try {
-    stat = lstatSync(target);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
+  const initial = lstatOptional(target);
+  const stat = initial.stat;
+  let sawEnotdir = initial.enotdir;
   let parent = target;
   let ancestor = stat;
   while (!ancestor) {
     const next = dirname(parent);
     if (next === parent) throw Error("Missing repository root");
     parent = next;
-    ancestor = lstatSync(parent, { throwIfNoEntry: false });
+    const res = lstatOptional(parent);
+    ancestor = res.stat;
+    sawEnotdir ||= res.enotdir;
   }
-  const diff = relative(realpathSync(root), realpathSync(parent));
+  let realParent: string;
+  try {
+    realParent = realpathSync(parent);
+  } catch {
+    throw Error("Parent path must be a directory: " + name);
+  }
+  const diff = relative(realpathSync(root), realParent);
   if (isAbsolute(diff) || diff === ".." || /^\.\.[\\/]/.test(diff))
     throw Error("Path escapes repository root: " + name);
+  if (sawEnotdir || (parent !== target && !statSync(parent).isDirectory()))
+    throw Error("Parent path must be a directory: " + name);
   return { target, stat };
 }
 

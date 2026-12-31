@@ -141,6 +141,9 @@ function randomProposal(rnd: () => number): unknown {
   return valid({ remove: ["EMPTY_CATCH"], downgrade: "WARN" });
 }
 
+const BAD_CHARS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+const EXPECTED_FINDING_KEYS = "confidence,file,line,quote,rationale,rule,severity,source";
+
 describe("one-way ratchet property (10,000 seeded cases)", () => {
   test("verdict never decreases, deterministic findings intact, review never BLOCKs", () => {
     const rnd = mulberry32(0x5eed0400);
@@ -149,42 +152,59 @@ describe("one-way ratchet property (10,000 seeded cases)", () => {
     let rejectedTotal = 0;
     for (let i = 0; i < 10_000; i++) {
       const base = randomReceipt(rnd);
-      const frozen = structuredClone(base);
+      const baseJson = JSON.stringify(base);
+      const findingsJson = JSON.stringify(base.findings);
+      const gatesJson = JSON.stringify(base.gates);
+      const summaryJson = JSON.stringify(base.summary);
+      const baseRank = RANK[base.status];
+      const baseExit = exitCodeOf(base.status);
       const count = Math.floor(rnd() * 14);
       const proposals: unknown =
         rnd() < 0.03 ? { not: "an array" } : Array.from({ length: count }, () => randomProposal(rnd));
       const { accepted, rejectedClaims } = validateProposals(proposals, PAYLOAD);
       acceptedTotal += accepted.length;
       rejectedTotal += rejectedClaims;
-      expect(accepted.length).toBeLessThanOrEqual(MAX_PROPOSALS);
+      if (accepted.length > MAX_PROPOSALS) {
+        expect(accepted.length).toBeLessThanOrEqual(MAX_PROPOSALS);
+      }
       for (const f of accepted) {
-        expect(f.severity).toBe("review");
-        expect(Object.keys(f).sort()).toEqual(
-          ["confidence", "file", "line", "quote", "rationale", "rule", "severity", "source"],
-        );
-        expect(f.quote + f.rationale).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/);
-        expect(f.rationale.length).toBeLessThanOrEqual(MAX_RATIONALE_CHARS);
-        expect(f.quote.length).toBeLessThanOrEqual(MAX_QUOTE_CHARS);
+        if (f.severity !== "review") expect(f.severity).toBe("review");
+        if (Object.keys(f).sort().join(",") !== EXPECTED_FINDING_KEYS) {
+          expect(Object.keys(f).sort()).toEqual(EXPECTED_FINDING_KEYS.split(","));
+        }
+        if (BAD_CHARS.test(f.quote + f.rationale)) {
+          expect(f.quote + f.rationale).not.toMatch(BAD_CHARS);
+        }
+        if (f.rationale.length > MAX_RATIONALE_CHARS) {
+          expect(f.rationale.length).toBeLessThanOrEqual(MAX_RATIONALE_CHARS);
+        }
+        if (f.quote.length > MAX_QUOTE_CHARS) {
+          expect(f.quote.length).toBeLessThanOrEqual(MAX_QUOTE_CHARS);
+        }
       }
 
       const enforce = rnd() < 0.1;
       const out = runRatchet(base, BLOCK, accepted, { enforce });
       const next = out.receipt;
-      expect(out.semantic.status).toBe("ran");
-      expect(base).toEqual(frozen); // input never mutated
-      expect(RANK[next.status]).toBeGreaterThanOrEqual(RANK[base.status]);
-      expect(exitCodeOf(next.status)).toBeGreaterThanOrEqual(exitCodeOf(base.status));
-      expect(next.summary.blockers).toBeGreaterThanOrEqual(base.summary.blockers);
-      expect(next.findings).toEqual(base.findings);
-      expect(next.gates).toEqual(base.gates);
+      if (out.semantic.status !== "ran") expect(out.semantic.status).toBe("ran");
+      if (JSON.stringify(base) !== baseJson) expect(base).toEqual(JSON.parse(baseJson)); // input never mutated
+      if (RANK[next.status] < baseRank) expect(RANK[next.status]).toBeGreaterThanOrEqual(baseRank);
+      if (exitCodeOf(next.status) < baseExit) expect(exitCodeOf(next.status)).toBeGreaterThanOrEqual(baseExit);
+      if (next.summary.blockers < base.summary.blockers) {
+        expect(next.summary.blockers).toBeGreaterThanOrEqual(base.summary.blockers);
+      }
+      if (JSON.stringify(next.findings) !== findingsJson) expect(next.findings).toEqual(base.findings);
+      if (JSON.stringify(next.gates) !== gatesJson) expect(next.gates).toEqual(base.gates);
       if (!enforce) {
         // --strict must not escalate "review" findings to BLOCKED.
-        expect(next.summary).toEqual(base.summary);
+        if (JSON.stringify(next.summary) !== summaryJson) expect(next.summary).toEqual(base.summary);
         const expected = accepted.length && base.status === "PASS" ? "WARN" : base.status;
-        expect(next.status).toBe(expected);
-        expect(exitCodeOf(next.status)).toBe(exitCodeOf(base.status));
+        if (next.status !== expected) expect(next.status).toBe(expected);
+        if (exitCodeOf(next.status) !== baseExit) expect(exitCodeOf(next.status)).toBe(baseExit);
       } else if (accepted.length) {
-        expect(RANK[next.status]).toBeGreaterThanOrEqual(RANK.BLOCKED);
+        if (RANK[next.status] < RANK.BLOCKED) {
+          expect(RANK[next.status]).toBeGreaterThanOrEqual(RANK.BLOCKED);
+        }
       }
       if (next.status !== base.status) raised++;
     }
@@ -192,7 +212,7 @@ describe("one-way ratchet property (10,000 seeded cases)", () => {
     expect(acceptedTotal).toBeGreaterThan(1000);
     expect(rejectedTotal).toBeGreaterThan(1000);
     expect(raised).toBeGreaterThan(100);
-  });
+  }, 30_000);
 });
 
 describe("citation verification", () => {

@@ -12,6 +12,14 @@
 //   6. payload budget (24 KiB / 20 files), honest `truncated`, sha256
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
+import {
+  classifySecretKeyName,
+  CLI_SECRET_FLAG_RE,
+  CONN_STRING_SECRET_RE,
+  EGRESS_VENDOR_PATTERNS,
+  URL_SECRET_QUERY_RE,
+  URL_USERINFO_EGRESS_RE,
+} from "../reporter/secret-patterns";
 import type { Line } from "../types";
 import type {
   EgressFile,
@@ -29,7 +37,7 @@ export const ENTROPY_MIN_LENGTH = 20;
 
 const MASK = "[REDACTED]";
 const tag = (kind: string) => `[REDACTED:${kind}]`;
-const isMasked = (v: string) => v.startsWith("[REDACTED");
+const isMasked = (v: string) => /^\[REDACTED(?::[A-Z_]+)?\]$/.test(v.trim());
 
 const CODE_EXT =
   /\.(?:[cm]?[jt]sx?|py|pyi|go|rs|java|kts?|rb|php|cs|swift|scala|c|cc|cpp|h|hpp|vue|svelte)$/i;
@@ -125,29 +133,6 @@ export function shannonEntropy(s: string): number {
   return h;
 }
 
-/** Normalise an identifier to snake_case and keep only its last segment. */
-function normName(name: string): string {
-  const last = name.split(".").pop() ?? name;
-  return last
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .toLowerCase()
-    .replaceAll("-", "_");
-}
-
-// Root-cause fix for N01: names are matched as whole identifiers, normalised
-// to snake_case, so `client_secret`, `clientSecret`, `DB_PASSWORD`,
-// `aws_secret_access_key` and `x-api-key` all resolve to a secret suffix.
-const STRONG_NAME =
-  /(?:^|_)(?:secret|token|password|passwd|pwd|passphrase|credentials?|authorization|apikey|api_key|access_key|secret_key|private_key|private_key_id|signing_key|encryption_key|master_key|client_secret|auth_token)$/;
-const WEAK_NAME = /(?:^|_)key$/;
-
-function nameKind(name: string): "strong" | "weak" | null {
-  const n = normName(name);
-  if (STRONG_NAME.test(n)) return "strong";
-  if (WEAK_NAME.test(n)) return "weak";
-  return null;
-}
-
 function isCamelIdentifier(s: string): boolean {
   if (!/^[A-Za-z]+$/.test(s)) return false;
   const parts = s.split(/(?=[A-Z])/);
@@ -181,69 +166,83 @@ const TYPE_WORDS = new Set([
 
 type Counter = { n: number };
 
-const VENDOR_PATTERNS: readonly RegExp[] = [
-  /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/g, // JWT (incl. JWT-style API keys)
-  /\bsk-(?:proj-|ant-(?:api\d+-)?|live-|svcacct-)?[A-Za-z0-9_-]{16,}/g, // OpenAI / Anthropic style
-  /\bAIza[0-9A-Za-z_-]{30,}/g, // Google API key
-  /\bya29\.[0-9A-Za-z_-]{20,}/g, // Google OAuth access token
-  /\bxox[abposr]-[0-9A-Za-z-]{10,}/g, // Slack token
-  /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/g, // Slack webhook
-  /\b(?:sk|rk|pk)_(?:live|test)_[0-9A-Za-z]{16,}/g, // Stripe
-  /\bwhsec_[0-9A-Za-z]{16,}/g, // Stripe webhook secret
-  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, // GitHub
-  /\bnpm_[A-Za-z0-9]{30,}/g, // npm
-  /\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b/g, // AWS access key id
-  /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g, // SendGrid
-  /\bhf_[A-Za-z0-9]{30,}/g, // Hugging Face
-  /\bglpat-[A-Za-z0-9_-]{20,}/g, // GitLab
-];
+const FULL_LINE_HEADER_LINE_RE =
+  /^(\s*(?:-\s+)?)(authorization|proxy-authorization|cookie|set-cookie)(\s*:\s*)(.+)$/i;
+const INLINE_QUOTED_HEADER_RE =
+  /(["'`])(\s*(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*)([^"'`\r\n]+)\1/gi;
 
 function redactLineInner(text: string, codeFile: boolean, c: Counter): string {
+  if (!/\S/.test(text)) return text;
   let t = text;
   const hit = (out: string) => {
     c.n++;
     return out;
   };
 
-  // Single-line PEM, e.g. JSON `"private_key": "-----BEGIN ...\n..."`.
+  // Single-line PEM / PGP private key block, e.g. JSON `"private_key": "-----BEGIN ...\n..."`.
   t = t.replace(
     /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/g,
     () => hit(tag("PEM")),
   );
 
+  // Full-line sensitive headers (Authorization, Proxy-Authorization, Cookie, Set-Cookie) -> EOL.
+  t = t.replace(
+    FULL_LINE_HEADER_LINE_RE,
+    (m, pre: string, name: string, sep: string, rest: string) => {
+      const trimmed = rest.trim();
+      if (!trimmed || isMasked(trimmed)) return m;
+      // Preserve quoted JSON/YAML object properties for the quoted key/value rule below.
+      if (/^(?:\\?["'`])/.test(trimmed)) return m;
+      const bare = trimmed.replace(/[;,]+$/, "").trim();
+      if (codeFile && TYPE_WORDS.has(bare.toLowerCase())) return m;
+      return hit(`${pre}${name}${sep}${MASK}`);
+    },
+  );
+  // Inline quoted sensitive header strings, e.g. `curl -H "Authorization: Bearer ..."`.
+  t = t.replace(
+    INLINE_QUOTED_HEADER_RE,
+    (m, q: string, hdr: string, val: string) =>
+      isMasked(val) ? m : hit(`${q}${hdr}${MASK}${q}`),
+  );
+
   // URL credentials (user:pass@host), user may be empty (redis://:pass@).
   t = t.replace(
-    /\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@"'`]*):([^@\s/"'`]+)@/gi,
+    URL_USERINFO_EGRESS_RE,
     (m, scheme: string, user: string, pass: string) =>
       isMasked(pass) ? m : hit(`${scheme}${user ? MASK : ""}:${MASK}@`),
   );
 
-  for (const re of VENDOR_PATTERNS) t = t.replace(re, () => hit(tag("TOKEN")));
+  for (const re of EGRESS_VENDOR_PATTERNS) t = t.replace(re, () => hit(tag("TOKEN")));
 
   // Authorization schemes.
   t = t.replace(
     /\b(Bearer|Token|Basic|Digest)(\s+)([A-Za-z0-9._~+/=-]{8,})/gi,
     (m, scheme: string, sp: string, v: string) =>
       isMasked(v) ||
-      !(/\d/.test(v) || v.endsWith("=") || (v.length >= 20 && /[a-z]/.test(v) && /[A-Z]/.test(v)))
+      isCamelIdentifier(v) ||
+      !(
+        /\d/.test(v) ||
+        v.endsWith("=") ||
+        (/[a-z]/.test(v) && /[A-Z]/.test(v))
+      )
         ? m
         : hit(`${scheme}${sp}${MASK}`),
   );
 
   // Azure / connection-string style secrets.
   t = t.replace(
-    /\b(AccountKey|SharedAccessKey|SharedAccessSignature|SharedSecret)=([^;"'`\s]+)/gi,
+    CONN_STRING_SECRET_RE,
     (m, k: string, v: string) => (isMasked(v) ? m : hit(`${k}=${MASK}`)),
   );
   // Signed URLs and credential query parameters.
   t = t.replace(
-    /([?&](?:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|access_token|token|api_key|apikey|key|secret|password)=)([^&\s"'`#]+)/gi,
+    URL_SECRET_QUERY_RE,
     (m, k: string, v: string) => (isMasked(v) ? m : hit(k + MASK)),
   );
 
   // CLI flags.
   t = t.replace(
-    /(--(?:password|passwd|token|secret|api-key|apikey|access-token|client-secret|auth-token)(?:=|\s+))("[^"]*"|'[^']*'|[^\s"'`]+)/gi,
+    CLI_SECRET_FLAG_RE,
     (m, k: string, v: string) =>
       isMasked(v) || v.startsWith("-") || v.startsWith("$") || !v.replace(/["']/g, "")
         ? m
@@ -253,19 +252,29 @@ function redactLineInner(text: string, codeFile: boolean, c: Counter): string {
   // Quoted key/value: name = "value", name: 'value', "name": "value",
   // name: str = "value", name == "value".
   t = t.replace(
-    /(["']?)([A-Za-z_$][\w$.-]*)\1(\s*(?::\s*[A-Za-z_][\w.[\]|, ]{0,40}?\s*)?(?:===?|!==?|:=|=>|[:=])\s*)(["'`])((?:\\.|(?!\4)[^\\\n])*)\4/g,
+    /(?<![\w$.-])(["']?)([A-Za-z_$][\w$.-]*)\1(\s*(?::\s*[A-Za-z_][\w.[\]|, ]{0,40}?\s*)?(?:===?|!==?|:=|=>|[:=])\s*)(["'`])((?:\\.|(?!\4)[^\\\n])*)\4/g,
     (m, q: string, name: string, op: string, quote: string, v: string) => {
-      const kind = nameKind(name);
+      const kind = classifySecretKeyName(name);
       if (!kind || !v || isMasked(v)) return m;
       if (kind === "weak" && !secretLike(v, 16)) return m;
       return hit(`${q}${name}${q}${op}${quote}${MASK}${quote}`);
+    },
+  );
+  // Escaped JSON key/value: \"password\":\"hunter2\", \"Cookie\":\"session=abc\".
+  t = t.replace(
+    /(?<![\w$.-])(\\["'])([A-Za-z_$][\w$.-]*)\1(\s*:\s*)(\\["'])((?:\\\\\\\\|\\\\\\["']|\\\\[^\\"'\r\n]|[^\\\r\n])*)\4/g,
+    (m, q: string, name: string, op: string, vq: string, v: string) => {
+      const kind = classifySecretKeyName(name);
+      if (!kind || !v || isMasked(v)) return m;
+      if (kind === "weak" && !secretLike(v, 16)) return m;
+      return hit(`${q}${name}${q}${op}${vq}${MASK}${vq}`);
     },
   );
   // obj["NAME"] = "value"
   t = t.replace(
     /(\[\s*["']([\w.-]+)["']\s*\]\s*=\s*)(["'`])((?:\\.|(?!\3)[^\\\n])*)\3/g,
     (m, pre: string, name: string, quote: string, v: string) => {
-      const kind = nameKind(name);
+      const kind = classifySecretKeyName(name);
       if (!kind || !v || isMasked(v)) return m;
       if (kind === "weak" && !secretLike(v, 16)) return m;
       return hit(`${pre}${quote}${MASK}${quote}`);
@@ -275,7 +284,7 @@ function redactLineInner(text: string, codeFile: boolean, c: Counter): string {
   t = t.replace(
     /(\b(?:setenv|putenv|set|setItem|append|header|setHeader|add|put)\s*\(\s*["']([\w.-]+)["']\s*,\s*)(["'`])((?:\\.|(?!\3)[^\\\n])*)\3/g,
     (m, pre: string, name: string, quote: string, v: string) => {
-      const kind = nameKind(name);
+      const kind = classifySecretKeyName(name);
       if (!kind || !v || isMasked(v)) return m;
       if (kind === "weak" && !secretLike(v, 16)) return m;
       return hit(`${pre}${quote}${MASK}${quote}`);
@@ -285,7 +294,7 @@ function redactLineInner(text: string, codeFile: boolean, c: Counter): string {
   t = t.replace(
     /(\b(?:key|name)\s*=\s*"([\w.:-]+)"\s+value\s*=\s*")([^"]*)(")/gi,
     (m, pre: string, name: string, v: string, end: string) =>
-      nameKind(name) === "strong" && v && !isMasked(v)
+      classifySecretKeyName(name) === "strong" && v && !isMasked(v)
         ? hit(pre + MASK + end)
         : m,
   );
@@ -294,7 +303,7 @@ function redactLineInner(text: string, codeFile: boolean, c: Counter): string {
   t = t.replace(
     /^(\s*(?:-\s+)?(?:export\s+|set\s+|\$env:)?)(["']?)([A-Za-z_][\w.-]*)\2(\s*[=:]\s*)([^\s"'`#;,][^\s"'`;,]*)/,
     (m, pre: string, q: string, name: string, op: string, v: string) => {
-      const kind = nameKind(name);
+      const kind = classifySecretKeyName(name);
       if (!kind || isMasked(v)) return m;
       if (/[()[\]{}]/.test(v) || /^[$%]/.test(v)) return m;
       if (/^(?:process\.env|os\.environ|env\.)/i.test(v)) return m;
@@ -318,10 +327,12 @@ function redactLineInner(text: string, codeFile: boolean, c: Counter): string {
   });
 
   // PII: email, phone numbers.
-  t = t.replace(
-    /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g,
-    () => hit(tag("EMAIL")),
-  );
+  if (t.includes("@")) {
+    t = t.replace(
+      /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g,
+      () => hit(tag("EMAIL")),
+    );
+  }
   t = t.replace(
     /(?<![\w)\]])\+\d{1,3}[ .-]?\(?\d{1,4}\)?(?:[ .-]?\d{2,4}){2,4}\b/g,
     () => hit(tag("PHONE")),
@@ -335,10 +346,12 @@ function redactLineInner(text: string, codeFile: boolean, c: Counter): string {
     /\b(?:10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|192\.168(?:\.\d{1,3}){2})\b/g,
     () => hit(tag("IP")),
   );
-  t = t.replace(
-    /(?<=["'`=@/]|:\s?|^)(?!this\.|self\.|window\.)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)*\.(?:internal|local|corp|lan|intranet)\b/gi,
-    () => hit(tag("HOST")),
-  );
+  if (/\.(?:internal|local|corp|lan|intranet)\b/i.test(t)) {
+    t = t.replace(
+      /(?<=["'`=@/]|:\s?|^)(?!this\.|self\.|window\.)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)*\.(?:internal|local|corp|lan|intranet)\b/gi,
+      () => hit(tag("HOST")),
+    );
+  }
 
   const paths = maskUserPaths(t);
   c.n += paths.n;
@@ -407,15 +420,46 @@ export function redactHunkLines(
  * PEM markers, `PRIVATE KEY`, base64 key-body lines, or anything the
  * redactor would still change (redaction must be idempotent).
  */
+const INLINE_QUOTED_HEADER_CHECK_RE =
+  /(["'`])\s*(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*([^"'`\r\n]+)\1/i;
+const STRONG_TRAILING_RESIDUAL_RE =
+  /^\s*(?:-\s+)?(?:export\s+|set\s+|\$env:)?([A-Za-z_][\w.-]*)\s*[=:]\s*\[REDACTED(?::[A-Z_]+)?\][ \t]+(?!(?:#|\/\/))\S/;
+const SCHEME_RESIDUAL_RE =
+  /(?:[:=]\s*|["'`])(?:Bearer|Basic|Digest)\s+(?!\[REDACTED)[^\s"'`,;]{4,}/i;
+
 export function hasResidualSecret(
   lines: readonly string[],
   filePath = "snippet.txt",
 ): boolean {
   const codeFile = CODE_EXT.test(filePath);
   for (const line of lines) {
+    if (!/\S/.test(line)) continue;
     if (/-----(?:BEGIN|END)\b/.test(line) || /PRIVATE KEY/i.test(line))
       return true;
     if (/^\s*[A-Za-z0-9+/]{60,}={0,2}\s*$/.test(line)) return true;
+
+    const hdr = FULL_LINE_HEADER_LINE_RE.exec(line);
+    if (hdr) {
+      const trimmed = hdr[4].trim();
+      const bare = trimmed.replace(/[;,]+$/, "").trim();
+      if (
+        trimmed &&
+        !/^(?:\\?["'`])/.test(trimmed) &&
+        !(codeFile && TYPE_WORDS.has(bare.toLowerCase())) &&
+        !isMasked(trimmed)
+      ) {
+        return true;
+      }
+    }
+
+    const inlineHdr = INLINE_QUOTED_HEADER_CHECK_RE.exec(line);
+    if (inlineHdr && !isMasked(inlineHdr[2])) return true;
+
+    const trail = STRONG_TRAILING_RESIDUAL_RE.exec(line);
+    if (trail && classifySecretKeyName(trail[1]) === "strong") return true;
+
+    if (SCHEME_RESIDUAL_RE.test(line)) return true;
+
     const c: Counter = { n: 0 };
     redactLineInner(line, codeFile, c);
     if (c.n > 0) return true;

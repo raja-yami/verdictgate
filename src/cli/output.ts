@@ -31,16 +31,40 @@ function stripV2ReceiptFields(r: Receipt): Receipt {
   };
 }
 
+function lstatSafe(p: string): {
+  stat: ReturnType<typeof lstatSync> | undefined;
+  enotdir: boolean;
+} {
+  try {
+    return { stat: lstatSync(p, { throwIfNoEntry: false }), enotdir: false };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOTDIR") {
+      return { stat: undefined, enotdir: true };
+    }
+    throw error;
+  }
+}
+
 function validateDirectory(path: string, allowMissing: boolean): void {
   let cur = path;
-  let stat = lstatSync(cur, { throwIfNoEntry: false });
-  while (allowMissing && !stat && dirname(cur) !== cur) {
+  let { stat, enotdir } = lstatSafe(cur);
+  let sawEnotdir = enotdir;
+  while ((allowMissing || enotdir) && !stat && dirname(cur) !== cur) {
     cur = dirname(cur);
-    stat = lstatSync(cur, { throwIfNoEntry: false });
+    ({ stat, enotdir } = lstatSafe(cur));
+    sawEnotdir ||= enotdir;
   }
-  if (!stat) throw Error(`Report output directory does not exist: ${path}`);
-  if (!stat.isDirectory())
-    throw Error(`Report parent must be a directory and cannot be a symlink: ${cur}`);
+  if (!stat) {
+    if (sawEnotdir)
+      throw Error(`Report parent must be a directory and cannot be a symlink: ${path}`);
+    throw Error(`Report output directory does not exist: ${path}`);
+  }
+  if (!stat.isDirectory() || sawEnotdir)
+    throw Error(
+      `Report parent must be a directory and cannot be a symlink: ${
+        sawEnotdir && stat.isDirectory() ? path : cur
+      }`,
+    );
 }
 
 export function resolveReportTarget(
@@ -52,7 +76,7 @@ export function resolveReportTarget(
   const full = options.get("--report-full");
   if (dir && full)
     throw Error("--report-full and --report-dir are mutually exclusive");
-  if (dir || (full && lstatSync(full, { throwIfNoEntry: false })?.isDirectory())) {
+  if (dir || (full && lstatSafe(full).stat?.isDirectory())) {
     const stamp = now.toISOString().replace(/[-:.]/g, "");
     options.set("--report-full", join(dir ?? full!, `verdictgate-${stamp}-${pid}.json`));
     options.delete("--report-dir");
@@ -64,7 +88,7 @@ export function resolveReportTarget(
 export function validateReportFullPath(reportPath: string | undefined, allowMissing = false): void {
   if (!reportPath) return;
   validateDirectory(dirname(reportPath), allowMissing);
-  if (lstatSync(reportPath, { throwIfNoEntry: false }))
+  if (lstatSafe(reportPath).stat)
     throw Error(`Report file already exists (EEXIST): ${reportPath}`);
 }
 

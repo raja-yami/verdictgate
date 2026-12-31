@@ -1,4 +1,11 @@
 import { homedir } from "node:os";
+import {
+  isStrongSecretKeyName,
+  LOCAL_VENDOR_PATTERNS,
+  PRIVATE_KEY_MARKER_RE,
+  URL_SECRET_QUERY_RE,
+  URL_USERINFO_LOCAL_RE,
+} from "./secret-patterns";
 
 const home = homedir()
   .replace(/[.*+?^$()|[\]{}]/g, "\\$&")
@@ -17,7 +24,7 @@ function redactPrivateKeys(text: string): string {
   let copied = 0;
   let label: string | undefined;
   // Walk markers once. An unterminated key remains sensitive through EOF.
-  for (const marker of text.matchAll(/-----(BEGIN|END) ([A-Z ]*PRIVATE KEY)-----/g)) {
+  for (const marker of text.matchAll(PRIVATE_KEY_MARKER_RE)) {
     if (label === undefined && marker[1] === "BEGIN") {
       chunks.push(text.slice(copied, marker.index), masked);
       label = marker[2];
@@ -41,49 +48,131 @@ function quotedValueEnd(text: string, start: number): number {
   return end;
 }
 
+function escapedQuotedValueEnd(text: string, start: number): number {
+  const quote = text[start + 1];
+  let i = start + 2;
+  while (i < text.length) {
+    if (text.startsWith("\\\\\\\\", i)) i += 4;
+    else if (text.startsWith("\\\\\\" + quote, i)) i += 4;
+    else if (text[i] === "\\" && text[i + 1] === quote) return i + 2;
+    else if (text[i] === quote) return i;
+    else i++;
+  }
+  return i;
+}
+
+type IndentMetrics = { c: number; v4: number; v8: number };
+
+function measureIndent(ws: string): IndentMetrics {
+  let c = 0;
+  let v4 = 0;
+  let v8 = 0;
+  for (let i = 0; i < ws.length; i++) {
+    c++;
+    if (ws.charCodeAt(i) === 9) {
+      v4 += 4 - (v4 % 4);
+      v8 += 8 - (v8 % 8);
+    } else {
+      v4++;
+      v8++;
+    }
+  }
+  return { c, v4, v8 };
+}
+
+function isContinuationIndent(next: IndentMetrics, hdr: IndentMetrics): boolean {
+  return next.c > hdr.c || next.v4 > hdr.v4 || next.v8 > hdr.v8;
+}
+
 function redactAssignments(text: string): string {
   // Claim line-oriented headers before the general multiline assignment prefix.
-  const prefix = /\b(Authorization|Cookie)[ \t]*:[ \t]*|(?:--)?\b(\w+)["']?\s*[:=]\s*|--(token|password)\s+/gi;
-  const sensitive = /password|passwd|secret|token|api_?key|auth/i;
-  const plain = /[^\s,;"']+/y;
-  const schemeTail = /\s+[^\s"',;]+/y;
+  const prefix =
+    /(?<![\w-"'\\])(Authorization|Proxy-Authorization|Cookie|Set-Cookie)[^\S\r\n]*:[^\S\r\n]*|(?<![\w-])(?:--)?([A-Za-z_][\w-]*)(?:\\?["'])?\s*[:=]\s*|(?<![\w-])--([A-Za-z_][\w-]*)[^\S\r\n]+/gi;
+  const plain = /[^\s,;"'\\]+/y;
+  const alreadyMasked = /^\[REDACTED(?::[A-Z_]+)?\][}\])]*$/;
+  const schemeTail = /[^\S\r\n]+[^\s"',;\\]+/y;
   const lineValue = /[^\r\n]*/y;
-  const fold = /(?:\r\n|\n)([ \t]*)/y;
+  const fold = /(?:\r\n|\n|\r)([^\S\r\n]*)/y;
   const chunks: string[] = [];
   let copied = 0;
   for (let key; (key = prefix.exec(text));) {
     let start = prefix.lastIndex;
     if (key[1]) {
       let lineStart = key.index;
-      while (lineStart > 0 && text[lineStart - 1] !== "\n" && text[lineStart - 1] !== "\r") lineStart--;
-      let headerIndent = 0;
-      while (text[lineStart + headerIndent] === " " || text[lineStart + headerIndent] === "\t") headerIndent++;
-      // A deeper line belongs to this header, even when its value contains a colon.
-      for (;;) {
-        lineValue.lastIndex = start;
-        lineValue.test(text);
-        const end = lineValue.lastIndex;
+      while (lineStart > 0 && text[lineStart - 1] !== "\n" && text[lineStart - 1] !== "\r") {
+        lineStart--;
+      }
+      const lead = text.slice(lineStart, key.index);
+      if (/^[^\S\r\n]*$/.test(lead)) {
+        const hdrIndent = measureIndent(lead);
+        // Fail-closed: any line strictly deeper under c, v4, or v8 belongs to this header.
+        for (;;) {
+          lineValue.lastIndex = start;
+          lineValue.test(text);
+          const end = lineValue.lastIndex;
+          if (end > start) {
+            chunks.push(text.slice(copied, start), masked);
+            copied = end;
+          }
+          prefix.lastIndex = fold.lastIndex = end;
+          const next = fold.exec(text);
+          if (!next) break;
+          const indentStr = next[1];
+          const afterIndentPos = fold.lastIndex;
+          const atEol =
+            afterIndentPos >= text.length ||
+            text[afterIndentPos] === "\n" ||
+            text[afterIndentPos] === "\r";
+          if (atEol) {
+            if (indentStr.length === 0) break; // truly empty line terminates header block
+            start = afterIndentPos; // whitespace-only line continues header block
+            continue;
+          }
+          if (!isContinuationIndent(measureIndent(indentStr), hdrIndent)) break;
+          start = afterIndentPos;
+        }
+        continue;
+      }
+      if (key.index > 0 && (text[key.index - 1] === '"' || text[key.index - 1] === "'")) {
+        const quote = text[key.index - 1];
+        let end = start;
+        while (end < text.length && text[end] !== "\n" && text[end] !== "\r") {
+          if (text[end] === "\\" && end + 1 < text.length) {
+            end += 2;
+            continue;
+          }
+          if (text[end] === quote) break;
+          end++;
+        }
         if (end > start) {
           chunks.push(text.slice(copied, start), masked);
-          copied = end;
+          copied = prefix.lastIndex = end;
         }
-        prefix.lastIndex = fold.lastIndex = end;
-        const next = fold.exec(text);
-        if (!next || next[1].length <= headerIndent) break;
-        start = fold.lastIndex;
+        continue;
       }
-      continue;
+    } else {
+      if (key[2] && key.index > 0 && (text[key.index - 1] === "?" || text[key.index - 1] === "&")) {
+        continue;
+      }
+      if (!isStrongSecretKeyName(key[2] ?? key[3])) continue;
+      if (key[3] && text[start] === "-") continue;
     }
-    if (!sensitive.test(key[2] ?? key[3])) continue;
     let end: number;
-    if (text[start] === '"' || text[start] === "'") {
+    if (text[start] === "\\" && (text[start + 1] === '"' || text[start + 1] === "'")) {
+      end = escapedQuotedValueEnd(text, start);
+    } else if (text[start] === '"' || text[start] === "'") {
       end = quotedValueEnd(text, start);
     } else {
       plain.lastIndex = start;
       if (!plain.test(text)) continue;
       end = plain.lastIndex;
+      const val = text.slice(start, end);
+      if (alreadyMasked.test(val)) {
+        prefix.lastIndex = end;
+        continue;
+      }
       // A plain assignment may begin a two-word authorization credential.
-      if (/\b(?:Bearer|Basic)$/i.test(text.slice(start, end))) {
+      if (/\b(?:Bearer|Basic|Digest|Token)$/i.test(val)) {
         schemeTail.lastIndex = end;
         if (schemeTail.test(text)) end = schemeTail.lastIndex;
       }
@@ -95,21 +184,21 @@ function redactAssignments(text: string): string {
 }
 
 export function redact(s: string) {
-  const text = redactPrivateKeys(userPath ? s.replace(userPath, "~") : s)
-    .replace(
-      /(\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^@\s/]+(@)/gi,
-      "$1" + masked + "$2",
-    )
+  let text = redactPrivateKeys(userPath ? s.replace(userPath, "~") : s)
+    .replace(URL_USERINFO_LOCAL_RE, "$1" + masked + "$2")
+    .replace(URL_SECRET_QUERY_RE, "$1" + masked)
     .replace(
       /(?:[A-Za-z]:[\\/]Users|\/Users|\/home)[\\/][^\\/\s"',;:)}>\]]+/gi,
       "~",
     );
-  return redactAssignments(text)
-    .replace(/\b(Bearer|Basic)\s+[^\s"',;]+/gi, "$1 " + masked)
-    .replace(
-      /\b(?:sk-[\w-]{8,}|gh[pousr]_[\w-]+|github_pat_[\w-]+|npm_[\w-]+|glpat-[\w-]{20,}|xox[abprs]-[\w-]{10,}|AIza[0-9A-Za-z_-]{35}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16})/g,
-      masked,
-    );
+  text = redactAssignments(text).replace(
+    /(\b(?:Bearer|Basic)\s+)[^\s"',;\\]+/gi,
+    "$1" + masked,
+  );
+  for (const re of LOCAL_VENDOR_PATTERNS) {
+    text = text.replace(re, masked);
+  }
+  return text;
 }
 
 export function sanitize<T>(data: T): T {
